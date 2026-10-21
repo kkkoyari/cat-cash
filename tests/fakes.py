@@ -18,7 +18,7 @@ from aiogram.types import (
     User,
 )
 
-BOT_USER = User(id=4242, is_bot=True, first_name="CatCash", username="catcash_bot")
+BOT_USER = User(id=42, is_bot=True, first_name="CatCash", username="catcash_bot")  # id = токен
 
 
 class FakeSession(BaseSession):
@@ -26,13 +26,16 @@ class FakeSession(BaseSession):
         super().__init__()
         self.requests: list[TelegramMethod[Any]] = []
         self._ids = itertools.count(1000)
+        self.last_message_id = 0
 
     async def make_request(self, bot: Bot, method: TelegramMethod[Any], timeout: int | None = None):  # noqa: ASYNC109
         self.requests.append(method)
         if isinstance(method, SendMessage | EditMessageText):
             chat_id = int(method.chat_id) if method.chat_id is not None else 0
+            message_id = getattr(method, "message_id", None) or next(self._ids)
+            self.last_message_id = message_id
             return Message(
-                message_id=getattr(method, "message_id", None) or next(self._ids),
+                message_id=message_id,
                 date=datetime.now(UTC),
                 chat=Chat(id=chat_id, type="private" if chat_id > 0 else "group"),
                 from_user=BOT_USER,
@@ -48,6 +51,9 @@ class FakeSession(BaseSession):
 
     def sent_texts(self) -> list[str]:
         return [r.text for r in self.requests if isinstance(r, SendMessage | EditMessageText)]
+
+    def of(self, method_type: type) -> list[Any]:
+        return [r for r in self.requests if isinstance(r, method_type)]
 
     def last_markup(self) -> Any:
         sends = [r for r in self.requests if isinstance(r, SendMessage | EditMessageText)]
@@ -81,11 +87,21 @@ class UpdateFactory:
         text: str | None = None,
         *,
         chat: Chat | None = None,
+        message_id: int | None = None,
+        reply_to_bot: int | None = None,
         **fields: Any,
     ) -> Update:
         chat = chat or Chat(id=user.id, type="private", first_name=user.first_name)
+        if reply_to_bot is not None:
+            fields["reply_to_message"] = Message(
+                message_id=reply_to_bot,
+                date=datetime.now(UTC),
+                chat=chat,
+                from_user=BOT_USER,
+                text="карточка",
+            )
         msg = Message(
-            message_id=next(self._message_ids),
+            message_id=message_id or next(self._message_ids),
             date=datetime.now(UTC),
             chat=chat,
             from_user=user,
@@ -93,6 +109,18 @@ class UpdateFactory:
             **fields,
         )
         return Update(update_id=next(self._update_ids), message=msg)
+
+    def edited(self, user: User, message_id: int, text: str, *, chat: Chat | None = None) -> Update:
+        chat = chat or Chat(id=user.id, type="private", first_name=user.first_name)
+        msg = Message(
+            message_id=message_id,
+            date=datetime.now(UTC),
+            edit_date=int(datetime.now(UTC).timestamp()),
+            chat=chat,
+            from_user=user,
+            text=text,
+        )
+        return Update(update_id=next(self._update_ids), edited_message=msg)
 
     def callback(self, user: User, data: str, *, chat: Chat | None = None) -> Update:
         chat = chat or Chat(id=user.id, type="private", first_name=user.first_name)
@@ -123,3 +151,28 @@ class UpdateFactory:
             }
         )
         return Update(update_id=next(self._update_ids), my_chat_member=event)
+
+
+class FakeLLM:
+    """LLM-клиент с заранее заданными ответами: текст сообщения -> JSON модели."""
+
+    def __init__(self) -> None:
+        self.responses: dict[str, dict[str, Any]] = {}
+        self.failing = False
+        self.calls: list[dict[str, Any]] = []
+
+    def answer(self, text: str, **data: Any) -> None:
+        base = {
+            "amount": None, "currency": None, "category": None, "note": None, "date": None,
+            "multiple_records": False, "query": None, "clarification": None,
+        }  # fmt: skip
+        self.responses[text] = base | data
+
+    async def generate_json(self, *, model, system, user_text, schema, validate):
+        from catcash.llm.client import LLMError, LLMResponse
+
+        self.calls.append({"model": model, "system": system, "text": user_text, "schema": schema})
+        if self.failing or user_text not in self.responses:
+            raise LLMError("fake failure")
+        data = self.responses[user_text]
+        return LLMResponse(value=validate(data), data=data, model=model, latency_ms=7)

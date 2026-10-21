@@ -7,7 +7,8 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from catcash.bot import texts
-from catcash.bot.callback_data import OnboardingCb
+from catcash.bot.callback_data import OnboardingCb, TxCb
+from catcash.db.models import Category
 from catcash.services import timeutil
 
 ONBOARDING_CURRENCIES = ("RUB", "USD", "EUR", "GEL")
@@ -49,3 +50,23 @@ def request_location() -> ReplyKeyboardMarkup:
 
 def force_reply(placeholder: str | None = None) -> ForceReply:
     return ForceReply(force_reply=True, input_field_placeholder=placeholder)
+
+
+def transaction_card(tx_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text=texts.BTN_EDIT, callback_data=TxCb(action="edit", id=tx_id))
+    builder.button(text=texts.BTN_DELETE, callback_data=TxCb(action="del", id=tx_id))
+    builder.adjust(2)
+    return builder.as_markup()
+
+
+def transaction_categories(tx_id: int, categories: list[Category]) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for category in categories:
+        builder.button(
+            text=f"{category.emoji} {category.name}".strip(),
+            callback_data=TxCb(action="cat", id=tx_id, category_id=category.id),
+        )
+    builder.button(text=texts.BTN_CANCEL, callback_data=TxCb(action="cancel", id=tx_id))
+    builder.adjust(2)
+    return builder.as_markup()

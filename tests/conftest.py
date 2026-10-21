@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import pool, text
+from sqlalchemy import make_url, pool, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -23,6 +23,9 @@ TEST_DATABASE_URL = os.environ.get(
 
 
 async def _reset_schema() -> None:
+    # Схема public пересоздаётся целиком — только в отдельной тестовой базе.
+    if not make_url(TEST_DATABASE_URL).database.endswith("_test"):
+        raise RuntimeError("TEST_DATABASE_URL должен указывать на базу с суффиксом _test")
     engine = create_async_engine(TEST_DATABASE_URL, poolclass=pool.NullPool)
     async with engine.begin() as conn:
         await conn.execute(text("DROP SCHEMA public CASCADE"))

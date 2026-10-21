@@ -1,12 +1,16 @@
 import logging
 
 from aiogram import Bot, Dispatcher
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from catcash.bot.handlers import commands, membership, start
+from catcash.bot.handlers import callbacks, commands, edits, membership, messages, start
 from catcash.bot.middlewares import ContextMiddleware, DbSessionMiddleware
+from catcash.bot.pipeline import Deps
 from catcash.config import Settings
 from catcash.db.session import create_engine, create_sessionmaker
+from catcash.llm.client import GeminiClient, LLMClient
+from catcash.scheduler.setup import create_scheduler
 
 log = logging.getLogger(__name__)
 
@@ -14,23 +18,51 @@ ALLOWED_UPDATES = ["message", "edited_message", "callback_query", "my_chat_membe
 
 
 def build_dispatcher(
-    sessionmaker: async_sessionmaker[AsyncSession], settings: Settings
+    sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, llm: LLMClient
 ) -> Dispatcher:
-    dp = Dispatcher(settings=settings)
+    dp = Dispatcher(settings=settings, deps=Deps(llm=llm, settings=settings))
     dp.update.outer_middleware(DbSessionMiddleware(sessionmaker))
     context = ContextMiddleware()
     for observer in (dp.message, dp.edited_message, dp.callback_query):
         observer.outer_middleware(context)
-    # Порядок важен: membership ловит служебные сообщения миграции,
-    # start — онбординг и ввод через pending_inputs раньше обычных команд.
-    dp.include_routers(membership.create_router(), start.create_router(), commands.create_router())
+    # Порядок важен: membership ловит служебные сообщения миграции; start — онбординг и ввод
+    # через pending_inputs; edits — reply на карточку раньше, чем messages примет его за запись.
+    dp.include_routers(
+        membership.create_router(),
+        start.create_router(),
+        commands.create_router(),
+        edits.create_router(),
+        callbacks.create_router(),
+        messages.create_router(),
+    )
     return dp
+
+
+def attach_scheduler(dp: Dispatcher, scheduler: AsyncIOScheduler) -> None:
+    # Хуки обязательно async: синхронные aiogram запускает в отдельном потоке без event loop,
+    # а AsyncIOScheduler.start() требует работающий loop.
+    async def start_scheduler() -> None:
+        scheduler.start()
+
+    async def stop_scheduler() -> None:
+        scheduler.shutdown(wait=False)
+
+    dp.startup.register(start_scheduler)
+    dp.shutdown.register(stop_scheduler)
 
 
 async def run(settings: Settings) -> None:
     engine = create_engine(settings.database_url, settings.db_schema)
+    sessionmaker = create_sessionmaker(engine)
     bot = Bot(settings.bot_token.get_secret_value())
-    dp = build_dispatcher(create_sessionmaker(engine), settings)
+    llm = GeminiClient(
+        settings.gemini_api_key.get_secret_value(),
+        timeout_seconds=settings.llm_timeout_seconds,
+        max_concurrency=settings.llm_max_concurrency,
+    )
+    dp = build_dispatcher(sessionmaker, settings, llm)
+    scheduler = create_scheduler(bot, sessionmaker, Deps(llm=llm, settings=settings))
+    attach_scheduler(dp, scheduler)
     log.info("starting polling")
     try:
         await dp.start_polling(bot, allowed_updates=ALLOWED_UPDATES)

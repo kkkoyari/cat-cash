@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-CatCash is a Telegram bot for personal and family budgeting (Russian-language UI). **`SPEC.md` is the source of truth** (written in Russian). Implementation proceeds by the stages in SPEC.md §14 (MVP = stages 1–5); a stage is done only when its acceptance criteria are met and tests pass. Stage 1 (skeleton, full schema, `/start` onboarding, family spaces) is implemented; check SPEC.md §15 for decisions already taken during implementation.
+CatCash is a Telegram bot for personal and family budgeting (Russian-language UI). **`SPEC.md` is the source of truth** (written in Russian). Implementation proceeds by the stages in SPEC.md §14 (MVP = stages 1–5); a stage is done only when its acceptance criteria are met and tests pass. Stages 1 (skeleton, schema, `/start` onboarding, family spaces) and 2 (Gemini parsing, expense/income records, cards, edits, `llm_retry`) are implemented; check SPEC.md §15 for decisions already taken during implementation.
 
 Rules from SPEC.md §0 that govern all work:
 - Anything not described in SPEC.md is out of scope — do not add features. If a decision is unavoidable, pick the simplest option and record it with a date in SPEC.md §15 ("Журнал решений").
@@ -22,7 +22,7 @@ Dependencies are managed with uv (`uv.lock`); run tools via `uv run` or `.venv/b
 - Lint/format: `uv run ruff check .` / `uv run ruff format .`
 - Tests: `uv run pytest` — unit tests, integration tests against a **real Postgres**, and handler tests that feed updates to a real Dispatcher with a fake Bot (`tests/fakes.py`)
 - Single test: `uv run pytest tests/unit/test_timeutil.py::test_period_bounds`
-- Golden LLM tests against real Gemini (manual only, excluded by default via `addopts`): `uv run pytest -m llm`
+- Golden LLM tests against real Gemini (manual only, excluded by default via `addopts`): `uv run pytest -m llm`. They use the key from `.env`. The free tier has a per-minute limit, so the suite sleeps between tests and takes about 1.5 minutes.
 - New migration: `uv run alembic revision --autogenerate -m "..."`, then review it (autogenerate puts the circular `users.personal_space_id` FK inline; it must stay a separate `create_foreign_key` step) and confirm with `uv run alembic check`
 
 Integration tests use `TEST_DATABASE_URL` (default `postgresql+asyncpg://localhost/catcash_test`; create it with `createdb catcash_test`). The session fixture drops and recreates the `public` schema and runs Alembic migrations, then each test truncates all tables.
@@ -37,6 +37,7 @@ Package layout is `src/catcash/` (full tree in SPEC.md §4). Strict layering:
 - `bot/handlers` → `services` → `repositories`. Handlers never write SQL; services never import aiogram; `repositories/` is the only layer that writes SQL.
 - Every repository function touching space data takes `space_id` explicitly and filters by it. All data access goes through `services.context.require_member(user_id, space_id)`.
 - Handler modules expose `create_router()` (not a module-level router) because an aiogram Router can attach to only one Dispatcher. `bot/app.py:build_dispatcher` wires `DbSessionMiddleware` (one session/transaction per update, commit after the handler) and `ContextMiddleware` (puts `user` and `space` into handler kwargs; `space is None` means a private chat that still needs onboarding). Router order matters: membership → start (onboarding, `pending_inputs` text input) → commands.
+- `bot/pipeline.py` is the single message flow (new message, edited message, reply-correction, `llm_retry` job): `run_parse` → `deliver`. `deliver` upserts by `(source_chat_id, source_message_id)`, so redelivery, edits and retries never duplicate records. Handler tests use `FakeLLM` (`tests/fakes.py`), whose canned answers are keyed by message text; any unknown text behaves like an LLM failure.
 - `llm/` wraps Gemini (timeout, one retry, semaphore). The LLM never generates SQL — for questions it returns only query parameters that `services.reports.answer_query` maps onto prewritten queries. The LLM client sits behind an interface so tests can swap in a fake.
 
 Key domain concepts (glossary in SPEC.md §2):

@@ -146,6 +146,8 @@ class InboundMessage(Base):
     model: Mapped[str | None] = mapped_column(Text)
     llm_response: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     latency_ms: Mapped[int | None] = mapped_column(Integer)
+    # Сообщение «⏳ Запишу чуть позже»: удаляется после доразбора (SPEC 7.7, журнал решений).
+    wait_message_id: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
 

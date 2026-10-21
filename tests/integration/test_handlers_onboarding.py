@@ -10,7 +10,7 @@ from catcash.bot.callback_data import OnboardingCb
 from catcash.config import Settings
 from catcash.db.models import PendingInput, Space
 from catcash.db.models import User as DbUser
-from tests.fakes import UpdateFactory, make_bot
+from tests.fakes import FakeLLM, UpdateFactory, make_bot
 
 HUMAN = User(id=111, is_bot=False, first_name="Герман", language_code="ru")
 OTHER = User(id=222, is_bot=False, first_name="Вика", language_code="ka")
@@ -20,7 +20,7 @@ GROUP = Chat(id=-500, type="group", title="Семья")
 @pytest.fixture
 def env(sessionmaker):
     settings = Settings(bot_token="42:TEST", database_url="unused")
-    return build_dispatcher(sessionmaker, settings), make_bot(), UpdateFactory()
+    return build_dispatcher(sessionmaker, settings, FakeLLM()), make_bot(), UpdateFactory()
 
 
 async def personal_space(session, tg_id: int) -> Space | None:

@@ -6,3 +6,11 @@ class OnboardingCb(CallbackData, prefix="ob"):
 
     action: str
     value: str = ""
+
+
+class TxCb(CallbackData, prefix="tx"):
+    """action: edit, cat (category_id), cancel, del — кнопки карточки транзакции (SPEC 8.6)."""
+
+    action: str
+    id: int
+    category_id: int = 0

@@ -89,3 +89,10 @@ def period_bounds(local_day: date, tz: str, month_start_day: int) -> tuple[datet
     start = datetime(year, month, month_start_day, tzinfo=zone)
     end = datetime(next_year, next_month, month_start_day, tzinfo=zone)
     return start.astimezone(UTC), end.astimezone(UTC)
+
+
+def local_noon_utc(local_day: date, tz: str) -> datetime:
+    """Местный полдень даты — время траты, если в сообщении указан только день (SPEC 8.4)."""
+    return datetime(
+        local_day.year, local_day.month, local_day.day, 12, tzinfo=ZoneInfo(tz)
+    ).astimezone(UTC)

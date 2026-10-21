@@ -56,3 +56,7 @@ async def set_personal_space(session: AsyncSession, user_id: int, space_id: int)
 
 async def set_timezone(session: AsyncSession, user_id: int, timezone: str) -> None:
     await session.execute(update(User).where(User.id == user_id).values(timezone=timezone))
+
+
+async def get(session: AsyncSession, user_id: int) -> User | None:
+    return await session.get(User, user_id)

@@ -1,0 +1,85 @@
+"""Схема ответа модели (SPEC 7.2).
+
+Pydantic-модели валидируют ответ; JSON Schema для Gemini собирается вручную, чтобы подставить
+enum категорий и участников спейса при каждом вызове.
+"""
+
+import datetime as dt
+from decimal import Decimal
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict
+
+Intent = Literal["expense", "income", "allocate", "question", "unclear"]
+
+
+class Query(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    metric: Literal["sum", "list", "count"]
+    type: Literal["EXPENSE", "INCOME"] | None = None
+    category: str | None = None
+    date_from: dt.date | None = None  # местные даты, включительно
+    date_to: dt.date | None = None
+    member: str | None = None  # только в семейном спейсе
+    text: str | None = None  # поиск по note / raw_text
+
+
+class ParsedMessage(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    intent: Intent
+    amount: Decimal | None = None
+    currency: str | None = None  # ISO 4217; null = не указана
+    category: str | None = None
+    note: str | None = None
+    date: dt.date | None = None  # местная дата, если в тексте есть указание на день
+    multiple_records: bool = False
+    query: Query | None = None
+    clarification: str | None = None
+
+
+def _nullable(schema: dict[str, Any]) -> dict[str, Any]:
+    return {"anyOf": [schema, {"type": "null"}]}
+
+
+def _enum_or_string(values: list[str]) -> dict[str, Any]:
+    return {"type": "string", "enum": values} if values else {"type": "string"}
+
+
+def response_schema(categories: list[str], members: list[str]) -> dict[str, Any]:
+    """JSON Schema ответа: категории и участники — enum, модель не может их выдумать."""
+    category = _nullable(_enum_or_string(categories))
+    query = {
+        "type": "object",
+        "properties": {
+            "metric": {"type": "string", "enum": ["sum", "list", "count"]},
+            "type": _nullable({"type": "string", "enum": ["EXPENSE", "INCOME"]}),
+            "category": category,
+            "date_from": _nullable({"type": "string", "format": "date"}),
+            "date_to": _nullable({"type": "string", "format": "date"}),
+            "member": _nullable(_enum_or_string(members)),
+            "text": _nullable({"type": "string"}),
+        },
+        "required": ["metric", "type", "category", "date_from", "date_to", "member", "text"],
+    }
+    properties = {
+        "intent": {
+            "type": "string",
+            "enum": ["expense", "income", "allocate", "question", "unclear"],
+        },
+        "amount": _nullable({"type": "number"}),
+        "currency": _nullable({"type": "string"}),
+        "category": category,
+        "note": _nullable({"type": "string"}),
+        "date": _nullable({"type": "string", "format": "date"}),
+        "multiple_records": {"type": "boolean"},
+        "query": _nullable(query),
+        "clarification": _nullable({"type": "string"}),
+    }
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "propertyOrdering": list(properties),
+    }

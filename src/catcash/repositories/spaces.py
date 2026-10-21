@@ -4,7 +4,7 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.db.models import Space, SpaceMember
+from catcash.db.models import Space, SpaceMember, User
 
 
 async def create_personal_space(
@@ -112,3 +112,13 @@ async def mark_member_left(
         )
         .values(left_at=left_at)
     )
+
+
+async def list_active_member_names(session: AsyncSession, space_id: int) -> list[str]:
+    stmt = (
+        select(User.first_name)
+        .join(SpaceMember, SpaceMember.user_id == User.id)
+        .where(SpaceMember.space_id == space_id, SpaceMember.left_at.is_(None))
+        .order_by(SpaceMember.joined_at, User.id)
+    )
+    return list((await session.execute(stmt)).scalars())

@@ -1,0 +1,60 @@
+"""Шаблоны промптов (SPEC 7.3, 7.6)."""
+
+import json
+from datetime import date
+from typing import Any
+
+WEEKDAYS_RU = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+
+RULES = """Правила:
+1. expense — трата: сумма и на что. Категорию выбери из списка; если подходящей нет — «Другое».
+2. income — доход: сообщение начинается с «+» и после суммы нет слова, обозначающего категорию расходов
+   («+50000», «+50000 зарплата», «+1000$ премия»). Категории у дохода нет, слово после суммы — note.
+   Доход без «+» тоже возможен: «зарплата 50000», «вернули долг 2000».
+3. allocate — «+сумма категория»: «+2000 еда», «+500 на транспорт». Категорию выбери из списка.
+4. question — вопрос о тратах или доходах. Заполни query; даты периода — местные.
+5. unclear — нет суммы или смысл неясен. Заполни clarification одним коротким вопросом.
+6. Если в сообщении больше одной траты — multiple_records=true, остальные поля по первой.
+7. currency — ISO 4217. «руб», «₽» → RUB; «$», «доллар», «бакс» → USD; «€», «евро» → EUR;
+   «лари» → GEL; «драм» → AMD; «тенге» → KZT. Не указана — null.
+   Валюту не додумывай: если в тексте нет слова или знака валюты, currency = null, даже если сумма похожа на базовую валюту.
+8. date — только если в тексте есть указание на день: «вчера», «позавчера», «в пятницу»
+   (ближайшая прошедшая), «13 октября», «13.10». Дата без года — ближайшая прошедшая.
+   Нет указания — null.
+9. note — 1–3 слова о сути траты в именительном падеже, без суммы и даты."""
+
+
+def _header(today: date, tz: str, base_currency: str, categories: list[str], members: list[str]):
+    return (
+        "Ты разбираешь сообщения в чате учёта денег. Каждое сообщение — про деньги.\n"
+        f"Сегодня {today.isoformat()} ({WEEKDAYS_RU[today.weekday()]}), часовой пояс {tz}. "
+        f"Базовая валюта {base_currency}.\n"
+        f"Категории расходов: {', '.join(categories)}.\n"
+        f"Участники: {', '.join(members)}.\n"
+    )
+
+
+def system_instruction(
+    *, today: date, tz: str, base_currency: str, categories: list[str], members: list[str]
+) -> str:
+    return _header(today, tz, base_currency, categories, members) + "\n" + RULES
+
+
+def correction_instruction(
+    *,
+    today: date,
+    tz: str,
+    base_currency: str,
+    categories: list[str],
+    members: list[str],
+    record: dict[str, Any],
+) -> str:
+    return (
+        _header(today, tz, base_currency, categories, members)
+        + "\nПользователь исправляет уже сохранённую запись. Текущие значения записи:\n"
+        + json.dumps(record, ensure_ascii=False, default=str)
+        + "\n\nВерни запись целиком с учётом исправления: поля, которые пользователь не менял, "
+        "перенеси из текущей записи без изменений. intent оставь прежним "
+        "(expense или income), если пользователь явно не превращает трату в доход или наоборот. "
+        "multiple_records=false, query=null.\n\n" + RULES
+    )

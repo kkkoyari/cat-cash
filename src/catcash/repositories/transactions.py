@@ -1,4 +1,7 @@
-from sqlalchemy import exists, or_, select
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from catcash.db.models import BudgetAllocation, Transaction
@@ -13,3 +16,71 @@ async def space_has_records(session: AsyncSession, space_id: int) -> bool:
         )
     )
     return bool((await session.execute(stmt)).scalar())
+
+
+async def create(session: AsyncSession, **values: Any) -> Transaction:
+    tx = Transaction(**values)
+    session.add(tx)
+    await session.flush()
+    await session.refresh(tx)
+    return tx
+
+
+async def get(session: AsyncSession, space_id: int, tx_id: int) -> Transaction | None:
+    stmt = select(Transaction).where(Transaction.space_id == space_id, Transaction.id == tx_id)
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def get_by_bot_message(
+    session: AsyncSession, space_id: int, chat_id: int, bot_message_id: int
+) -> Transaction | None:
+    stmt = select(Transaction).where(
+        Transaction.space_id == space_id,
+        Transaction.source_chat_id == chat_id,
+        Transaction.bot_message_id == bot_message_id,
+        Transaction.deleted_at.is_(None),
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def get_by_source(
+    session: AsyncSession, space_id: int, chat_id: int, message_id: int
+) -> Transaction | None:
+    stmt = select(Transaction).where(
+        Transaction.space_id == space_id,
+        Transaction.source_chat_id == chat_id,
+        Transaction.source_message_id == message_id,
+        Transaction.deleted_at.is_(None),
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def update_fields(session: AsyncSession, space_id: int, tx_id: int, **values: Any) -> None:
+    await session.execute(
+        update(Transaction)
+        .where(Transaction.space_id == space_id, Transaction.id == tx_id)
+        .values(updated_at=func.now(), **values)
+        .execution_options(synchronize_session="fetch")
+    )
+
+
+async def sum_income(session: AsyncSession, space_id: int) -> Any:
+    stmt = select(func.coalesce(func.sum(Transaction.base_amount), 0)).where(
+        Transaction.space_id == space_id,
+        Transaction.type == "INCOME",
+        Transaction.deleted_at.is_(None),
+    )
+    return (await session.execute(stmt)).scalar_one()
+
+
+async def sum_expenses_between(
+    session: AsyncSession, space_id: int, start: datetime, end: datetime
+) -> Any:
+    stmt = select(func.coalesce(func.sum(Transaction.base_amount), 0)).where(
+        Transaction.space_id == space_id,
+        Transaction.type == "EXPENSE",
+        Transaction.deleted_at.is_(None),
+        Transaction.spent_at >= start,
+        Transaction.spent_at < end,
+    )
+    return (await session.execute(stmt)).scalar_one()

@@ -1,0 +1,94 @@
+"""Эталонный набор SPEC 7.5 против реального Gemini. Запуск вручную: uv run pytest -m llm"""
+
+import asyncio
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from catcash.config import Settings
+from catcash.llm import parser
+from catcash.llm.client import GeminiClient
+from catcash.services.spaces import DEFAULT_CATEGORIES
+
+pytestmark = pytest.mark.llm
+
+CTX = parser.ParseContext(
+    today=date(2026, 10, 21),  # среда
+    timezone="Europe/Moscow",
+    base_currency="RUB",
+    categories=[name for _, name, _ in DEFAULT_CATEGORIES],
+    default_category="Другое",
+    members=["Герман"],
+)
+
+# текст → (intent, amount, currency, category, date)
+GOLDEN = [
+    ("такси 1200", ("expense", 1200, None, "Транспорт", None)),
+    ("такси 1200 вчера", ("expense", 1200, None, "Транспорт", date(2026, 10, 20))),
+    ("продукты 3400 13 октября", ("expense", 3400, None, "Продукты", date(2026, 10, 13))),
+    ("пятёрочка 2400 в пятницу", ("expense", 2400, None, "Продукты", date(2026, 10, 16))),
+    ("50 лари хинкали", ("expense", 50, "GEL", "Кафе и рестораны", None)),
+    ("20 долларов подписка", ("expense", 20, "USD", "Подписки", None)),
+    ("+50000", ("income", 50000, None, None, None)),
+    ("+1000$ зарплата", ("income", 1000, "USD", None, None)),
+    ("вернули долг 2000", ("income", 2000, None, None, None)),
+    ("+2000 еда", ("allocate", 2000, None, "Продукты", None)),
+]
+
+
+@pytest.fixture(scope="module")
+def settings() -> Settings:
+    settings = Settings()  # type: ignore[call-arg]
+    if not settings.gemini_api_key.get_secret_value():
+        pytest.skip("GEMINI_API_KEY не задан")
+    return settings
+
+
+@pytest.fixture(autouse=True)
+async def _throttle():
+    """Бесплатный тариф Gemini ограничивает запросы в минуту — идём не быстрее ~12 в минуту."""
+    yield
+    await asyncio.sleep(5)
+
+
+@pytest.fixture
+def client(settings: Settings) -> GeminiClient:
+    return GeminiClient(
+        settings.gemini_api_key.get_secret_value(),
+        timeout_seconds=max(settings.llm_timeout_seconds, 15),
+        max_concurrency=1,
+    )
+
+
+async def _parse(client, settings, text):
+    _, response = await parser.parse_message(client, settings.gemini_model, CTX, text)
+    return response.value
+
+
+@pytest.mark.parametrize(("text", "expected"), GOLDEN, ids=[g[0] for g in GOLDEN])
+async def test_record(client, settings, text, expected):
+    p = await _parse(client, settings, text)
+    intent, amount, currency, category, day = expected
+    assert p.intent == intent
+    assert p.amount == Decimal(amount)
+    assert (p.currency or None) == currency
+    if intent != "income":
+        assert p.category == category
+    assert p.date == day
+
+
+async def test_question(client, settings):
+    p = await _parse(client, settings, "сколько мы потратили на такси в сентябре?")
+    assert p.intent == "question" and p.query is not None
+    assert (p.query.metric, p.query.type) == ("sum", "EXPENSE")
+    assert "такси" in (p.query.text or "").lower()
+    assert (p.query.date_from, p.query.date_to) == (date(2026, 9, 1), date(2026, 9, 30))
+
+
+async def test_unclear(client, settings):
+    assert (await _parse(client, settings, "кофе")).intent == "unclear"
+
+
+async def test_multiple(client, settings):
+    assert (await _parse(client, settings, "хлеб 80, молоко 120")).multiple_records is True
