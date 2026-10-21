@@ -28,3 +28,9 @@ class AllocationCb(CallbackData, prefix="al"):
 
     action: str
     id: int
+
+
+class FamilyCb(CallbackData, prefix="fam"):
+    """Выбор семейного спейса в /family (SPEC 8.9)."""
+
+    space_id: int

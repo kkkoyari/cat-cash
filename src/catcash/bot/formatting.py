@@ -232,3 +232,90 @@ def budget_template(items: list[tuple[Category, Decimal]], base_currency: str) -
         lines.append(f"{category_label(category)} {amount(value)} ({_pct(value, total)}%)")
     lines.append(f"Итого: {money(total, base_currency)}")
     return "\n".join(lines)
+
+
+# --- вопросы и отчёты (SPEC 8.8, 8.9) ---
+
+
+def period_label(period, today: date) -> str:
+    """«за октябрь», «за 21 окт», «с 13 окт по 19 окт». period — services.reports.Period."""
+    first, last = period.first_day, period.last_day
+    whole_month = (
+        first.day == 1 and (last + timedelta(days=1)).day == 1 and first.month == last.month
+    )
+    month = period.month or (first.month if whole_month else None)
+    if month is not None:
+        year = (period.last_day if period.month else first).year
+        suffix = f" {year}" if year != today.year else ""
+        return f"за {MONTHS_ACCUSATIVE[month - 1]}{suffix}"
+    if first == last:
+        return f"за {day(first, today)}"
+    return f"с {day(first, today)} по {day(last, today)}"
+
+
+def query_answer(
+    answer,
+    *,
+    base_currency: str,
+    today: date,
+    tz: str,
+    authors: dict[int, str],
+    categories: dict[int, Category],
+) -> str:
+    """Ответ на вопрос. answer — services.reports.QueryAnswer."""
+    from catcash.services.reports import plural_records
+
+    if answer.count == 0:
+        return "За этот период ничего не нашёл"
+    if answer.category is not None:
+        head = category_label(answer.category)
+    else:
+        head = "💰 Доходы" if answer.type == "INCOME" else "Расходы"
+    if answer.text:
+        head += f" («{answer.text}»)"
+    if answer.member is not None:
+        head += f", {answer.member.first_name},"
+    head += f" {period_label(answer.period, today)}"
+    if answer.metric == "count":
+        return f"{head}: {plural_records(answer.count)}."
+    if answer.metric == "sum":
+        return f"{head}: {money(answer.total, base_currency)}, {plural_records(answer.count)}."
+    lines = [f"{head}: {money(answer.total, base_currency)}, {plural_records(answer.count)}."]
+    for tx in answer.rows:
+        category = categories.get(tx.category_id) if tx.category_id else None
+        parts = [
+            day(timeutil.local_date(tx.spent_at, tz), today),
+            category_label(category) if category else "💰 доход",
+            money(tx.original_amount, tx.original_currency.strip()),
+            f"«{tx.note}»" if tx.note else None,
+        ]
+        lines.append(" · ".join(p for p in parts if p) + f" — {authors.get(tx.user_id, '?')}")
+    if answer.count > len(answer.rows):
+        lines.append(f"…и ещё {answer.count - len(answer.rows)}")
+    return "\n".join(lines)
+
+
+def _range(period) -> str:
+    first, last = period.first_day, period.last_day
+    if first == last:
+        return f"{first.day} {MONTHS_SHORT[first.month - 1]}"
+    if first.month == last.month:
+        return f"{first.day}–{last.day} {MONTHS_SHORT[last.month - 1]}"
+    return (
+        f"{first.day} {MONTHS_SHORT[first.month - 1]} – {last.day} {MONTHS_SHORT[last.month - 1]}"
+    )
+
+
+def report(rep, *, base_currency: str, today: date, title: str = "📊 Отчёт") -> str:
+    """/report (SPEC 8.9). rep — services.reports.Report."""
+    lines = [f"{title} {period_label(rep.period, today)} ({_range(rep.period)})"]
+    lines.append(f"Доходы: {money(rep.income, base_currency)}")
+    lines.append(f"Расходы: {money(rep.expense, base_currency)}")
+    for category, total in rep.by_category:
+        lines.append(f"{category_label(category)} — {amount(total)} ({_pct(total, rep.expense)}%)")
+    if rep.by_member:
+        members = " · ".join(f"{user.first_name} {amount(total)}" for user, total in rep.by_member)
+        lines.append(f"По участникам: {members}")
+    sign = "+" if rep.net > 0 else ""
+    lines.append(f"Итог: {sign}{money(rep.net, base_currency)}")
+    return "\n".join(lines)

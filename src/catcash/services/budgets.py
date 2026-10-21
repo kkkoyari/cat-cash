@@ -15,10 +15,14 @@ from catcash.repositories import transactions as transactions_repo
 from catcash.services import timeutil
 
 
-async def ensure_open_period(session: AsyncSession, space: Space, now: datetime) -> BudgetPeriod:
+async def ensure_open_period(
+    session: AsyncSession, space: Space, now: datetime, not_before: datetime | None = None
+) -> BudgetPeriod:
     """Возвращает открытый период спейса; если его нет — открывает текущий по шаблону.
 
-    Закрытие истёкшего периода — задача period_roll (этап 4), здесь не делается.
+    not_before — конец предыдущего периода: после смены пояса или дня начала месяца новый
+    период начинается ровно там, где кончился прежний (переходный период короче месяца).
+    Закрытие истёкшего периода — задача period_roll, здесь не делается.
     """
     period = await budgets_repo.get_open_period(session, space.id)
     if period is not None:
@@ -26,6 +30,12 @@ async def ensure_open_period(session: AsyncSession, space: Space, now: datetime)
     start, end = timeutil.period_bounds(
         timeutil.local_date(now, space.timezone), space.timezone, space.month_start_day
     )
+    if not_before is not None and start != not_before:
+        start = not_before
+        if end <= start:
+            _, end = timeutil.period_bounds(
+                timeutil.local_date(start, space.timezone), space.timezone, space.month_start_day
+            )
     period = await budgets_repo.create_period(session, space.id, start, end, "open")
     await budgets_repo.copy_defaults_to_limits(session, space.id, period.id)
     return period
@@ -223,7 +233,7 @@ async def roll_period(session: AsyncSession, space: Space, now: datetime) -> Rol
         return None
     summary = await period_summary(session, space, period)
     await budgets_repo.close_period(session, space.id, period.id, summary.leftover, now)
-    opened = await ensure_open_period(session, space, now)
+    opened = await ensure_open_period(session, space, now, not_before=period.period_end)
     limits = await budgets_repo.limits_by_category(session, space.id, opened.id)
     return RollResult(
         closed=summary,

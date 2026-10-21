@@ -6,7 +6,7 @@
 import json
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -20,14 +20,14 @@ from catcash.config import Settings
 from catcash.db.models import BudgetAllocation, InboundMessage, Space, Transaction, User
 from catcash.llm import parser
 from catcash.llm.client import LLMClient, LLMError, LLMResponse
-from catcash.llm.schemas import ParsedMessage
+from catcash.llm.schemas import ParsedMessage, Query
 from catcash.repositories import budgets as budgets_repo
 from catcash.repositories import categories as categories_repo
 from catcash.repositories import inbound as inbound_repo
 from catcash.repositories import spaces as spaces_repo
 from catcash.repositories import transactions as transactions_repo
 from catcash.repositories import users as users_repo
-from catcash.services import alerts, budgets, currency, records, timeutil
+from catcash.services import alerts, budgets, currency, records, reports, timeutil
 from catcash.services.records import Catalog
 
 log = logging.getLogger(__name__)
@@ -109,6 +109,18 @@ async def run_parse(
         )
     except LLMError:
         return None
+    if outcome.kind == "question" and not reports.query_is_valid(outcome.parsed.query):
+        # SPEC 8.3 п. 4: невалидный query — повторно, моделью для вопросов
+        try:
+            retry, retry_response = await parser.parse_message(
+                deps.llm, deps.settings.gemini_model_questions, ctx, text
+            )
+        except LLMError:
+            retry = None
+        if retry is not None and reports.query_is_valid(retry.parsed.query):
+            outcome, response = retry, retry_response
+        else:
+            outcome = parser.Outcome("unclear", outcome.parsed, texts.QUESTION_UNCLEAR)
     return outcome, response, catalog
 
 
@@ -188,7 +200,14 @@ async def deliver(
             await _drop_tx(bot, session, space, existing.tx, author)
         if existing.allocation is not None:
             await _drop_allocation(bot, session, space, existing.allocation, author)
-        text = outcome.reply or texts.QUESTIONS_LATER
+        if outcome.kind == "question":
+            assert outcome.parsed.query is not None
+            text = await answer_text(
+                session, space, outcome.parsed.query,
+                timeutil.local_date(inbound.message_sent_at, space.timezone),
+            )  # fmt: skip
+        else:
+            text = outcome.reply or texts.UNCLEAR
         await bot.send_message(inbound.chat_id, text, reply_parameters=reply)
         if outcome.kind in ("unclear", "multiple"):
             fields.update(status="unclear", result_kind=outcome.kind)
@@ -286,6 +305,37 @@ async def _save_allocation(
     )
     await budgets_repo.update_allocation(
         session, space.id, allocation.id, bot_message_id=card.message_id
+    )
+
+
+async def budget_text(session: AsyncSession, space: Space) -> str:
+    """/budget: бюджет открытого периода по категориям и экстра-баланс (SPEC 8.9)."""
+    period = await budgets.ensure_open_period(session, space, datetime.now(UTC))
+    summary = await budgets.period_summary(session, space, period)
+    return formatting.budget_report(
+        summary,
+        tz=space.timezone,
+        base_currency=space.base_currency,
+        extra_balance=await budgets.extra_balance(session, space.id),
+    )
+
+
+async def answer_text(session: AsyncSession, space: Space, query: Query, today: date) -> str:
+    """Вопрос свободным текстом → один из заранее написанных запросов (SPEC 8.8)."""
+    answer = await reports.answer_query(session, space, query, today)
+    authors = {u.id: u.first_name for u in await spaces_repo.list_active_members(session, space.id)}
+    for tx in answer.rows:
+        if tx.user_id not in authors:
+            user = await users_repo.get(session, tx.user_id)
+            authors[tx.user_id] = user.first_name if user else "?"
+    categories = {c.id: c for c in await categories_repo.list_all(session, space.id)}
+    return formatting.query_answer(
+        answer,
+        base_currency=space.base_currency,
+        today=today,
+        tz=space.timezone,
+        authors=authors,
+        categories=categories,
     )
 
 

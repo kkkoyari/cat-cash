@@ -33,6 +33,26 @@ def create_scheduler(
         id="period_roll",
         kwargs={"bot": bot, "sessionmaker": sessionmaker},
     )
+    scheduler.add_job(
+        jobs.weekly_report,
+        "cron",
+        minute=0,
+        id="weekly_report",
+        kwargs={"bot": bot, "sessionmaker": sessionmaker},
+    )
+    scheduler.add_job(
+        jobs.backup,
+        "cron",
+        hour=3,
+        minute=0,
+        id="backup",
+        kwargs={
+            "database_url": deps.settings.database_url,
+            "schema": deps.settings.db_schema,
+            "backup_dir": deps.settings.backup_dir,
+            "keep_days": deps.settings.backup_keep_days,
+        },
+    )
     fx_kwargs = {"sessionmaker": sessionmaker, "provider": rate_provider}
     scheduler.add_job(jobs.fx_refresh, "cron", hour=0, minute=15, id="fx_refresh", kwargs=fx_kwargs)
     # При старте — если курсов за сегодня (UTC) ещё нет.

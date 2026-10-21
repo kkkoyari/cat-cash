@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -114,3 +115,81 @@ async def spent_by_category(
         .group_by(Transaction.category_id)
     )
     return {c: a for c, a in (await session.execute(stmt)).all()}
+
+
+@dataclass(frozen=True)
+class Filters:
+    """Фильтры вопросов и отчётов; все запросы — в пределах одного space_id."""
+
+    start: datetime | None = None
+    end: datetime | None = None
+    type: str | None = None
+    category_id: int | None = None
+    user_id: int | None = None
+    text: str | None = None
+
+
+def _where(space_id: int, f: Filters) -> list[Any]:
+    conditions: list[Any] = [Transaction.space_id == space_id, Transaction.deleted_at.is_(None)]
+    if f.start is not None:
+        conditions.append(Transaction.spent_at >= f.start)
+    if f.end is not None:
+        conditions.append(Transaction.spent_at < f.end)
+    if f.type is not None:
+        conditions.append(Transaction.type == f.type)
+    if f.category_id is not None:
+        conditions.append(Transaction.category_id == f.category_id)
+    if f.user_id is not None:
+        conditions.append(Transaction.user_id == f.user_id)
+    if f.text:
+        escaped = f.text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        conditions.append(or_(Transaction.note.ilike(pattern), Transaction.raw_text.ilike(pattern)))
+    return conditions
+
+
+async def aggregate(session: AsyncSession, space_id: int, f: Filters) -> tuple[Any, int]:
+    """(сумма base_amount, количество) по фильтрам."""
+    stmt = select(func.coalesce(func.sum(Transaction.base_amount), 0), func.count()).where(
+        *_where(space_id, f)
+    )
+    total, count = (await session.execute(stmt)).one()
+    return total, count
+
+
+async def search(session: AsyncSession, space_id: int, f: Filters, limit: int) -> list[Transaction]:
+    stmt = (
+        select(Transaction)
+        .where(*_where(space_id, f))
+        .order_by(Transaction.spent_at.desc(), Transaction.id.desc())
+        .limit(limit)
+    )
+    return list((await session.execute(stmt)).scalars())
+
+
+async def totals_by(
+    session: AsyncSession, space_id: int, f: Filters, column: str
+) -> dict[Any, Any]:
+    """Сумма по category_id или user_id."""
+    key = getattr(Transaction, column)
+    stmt = select(key, func.sum(Transaction.base_amount)).where(*_where(space_id, f)).group_by(key)
+    return {k: v for k, v in (await session.execute(stmt)).all()}
+
+
+async def latest(session: AsyncSession, space_id: int, limit: int) -> list[Transaction]:
+    stmt = (
+        select(Transaction)
+        .where(Transaction.space_id == space_id, Transaction.deleted_at.is_(None))
+        .order_by(Transaction.created_at.desc(), Transaction.id.desc())
+        .limit(limit)
+    )
+    return list((await session.execute(stmt)).scalars())
+
+
+async def for_export(session: AsyncSession, space_id: int, f: Filters) -> list[Transaction]:
+    stmt = (
+        select(Transaction)
+        .where(*_where(space_id, f))
+        .order_by(Transaction.spent_at, Transaction.id)
+    )
+    return list((await session.execute(stmt)).scalars())

@@ -289,3 +289,20 @@ async def record_alert_events(
         .on_conflict_do_nothing()
     )
     await session.execute(stmt)
+
+
+async def replace_alert_rules(session: AsyncSession, space_id: int, thresholds: list[int]) -> None:
+    await session.execute(delete(AlertRule).where(AlertRule.space_id == space_id))
+    await create_alert_rules(session, space_id, thresholds)
+
+
+async def latest_allocations(
+    session: AsyncSession, space_id: int, limit: int
+) -> list[BudgetAllocation]:
+    stmt = (
+        select(BudgetAllocation)
+        .where(BudgetAllocation.space_id == space_id, BudgetAllocation.deleted_at.is_(None))
+        .order_by(BudgetAllocation.created_at.desc(), BudgetAllocation.id.desc())
+        .limit(limit)
+    )
+    return list((await session.execute(stmt)).scalars())

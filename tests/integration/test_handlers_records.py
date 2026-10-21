@@ -123,7 +123,7 @@ async def test_income_card_shows_extra_balance(env):
         ("50 лари хинкали", dict(intent="expense", amount=50, currency="GEL"),
          None, "unclear"),
         ("сколько я потратил?", dict(intent="question", query={"metric": "sum"}),
-         texts.QUESTIONS_LATER, "question"),
+         "За этот период ничего не нашёл", "question"),
     ],
 )  # fmt: skip
 async def test_no_record_outcomes(env, text, answer, reply, kind):

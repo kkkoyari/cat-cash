@@ -1,11 +1,12 @@
-"""Жизненный цикл спейсов (SPEC 8.2)."""
+"""Жизненный цикл и настройки спейсов (SPEC 8.2, 8.10)."""
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.db.models import Space, User
+from catcash.db.models import Category, Space, User
 from catcash.repositories import budgets as budgets_repo
 from catcash.repositories import categories as categories_repo
 from catcash.repositories import spaces as spaces_repo
@@ -167,3 +168,103 @@ async def chat_id_of(session: AsyncSession, space: Space) -> int | None:
         return space.telegram_chat_id
     owner = await users_repo.get(session, space.owner_user_id)
     return owner.telegram_user_id if owner else None
+
+
+# --- настройки спейса (/settings, SPEC 8.10) ---
+
+CATEGORY_NAME_MAX = 40
+
+
+class SettingsInputError(ValueError):
+    """Пользовательская ошибка ввода в /settings; текст — для ответа."""
+
+
+async def set_space_timezone(session: AsyncSession, space: Space, user: User, tz: str) -> None:
+    """Пояс спейса — со следующего периода (открытый не трогаем). Для личного — и пояс владельца."""
+    if not timeutil.is_valid_timezone(tz):
+        raise SettingsInputError("Не знаю такого часового пояса")
+    await spaces_repo.update_space(session, space.id, timezone=tz)
+    space.timezone = tz
+    if space.type == "personal":
+        await users_repo.set_timezone(session, user.id, tz)
+
+
+async def set_month_start_day(session: AsyncSession, space: Space, day: int) -> None:
+    if not 1 <= day <= 28:
+        raise SettingsInputError("День начала месяца — от 1 до 28")
+    await spaces_repo.update_space(session, space.id, month_start_day=day)
+    space.month_start_day = day
+
+
+async def toggle_weekly_report(session: AsyncSession, space: Space) -> bool:
+    enabled = not space.weekly_report_enabled
+    await spaces_repo.update_space(session, space.id, weekly_report_enabled=enabled)
+    space.weekly_report_enabled = enabled
+    return enabled
+
+
+def split_category_name(text: str) -> tuple[str, str]:
+    """«🐱 Кот» → ("🐱", "Кот"): эмодзи — всё до первой буквы или цифры."""
+    text = " ".join(text.split())
+    index = next((i for i, ch in enumerate(text) if ch.isalnum()), len(text))
+    emoji, name = text[:index].strip(), text[index:].strip()
+    if not name or len(name) > CATEGORY_NAME_MAX:
+        raise SettingsInputError(f"Название категории — от 1 до {CATEGORY_NAME_MAX} символов")
+    return emoji, name
+
+
+async def add_category(session: AsyncSession, space: Space, text: str) -> Category:
+    emoji, name = split_category_name(text)
+    if await categories_repo.name_taken(session, space.id, name):
+        raise SettingsInputError(f"Категория «{name}» уже есть")
+    return await categories_repo.create(session, space.id, name, emoji)
+
+
+async def rename_category(
+    session: AsyncSession, space: Space, category_id: int, text: str
+) -> Category:
+    category = await categories_repo.get(session, space.id, category_id)
+    if category is None or category.is_archived:
+        raise SettingsInputError("Категория не найдена")
+    emoji, name = split_category_name(text)
+    if await categories_repo.name_taken(session, space.id, name, except_id=category.id):
+        raise SettingsInputError(f"Категория «{name}» уже есть")
+    await categories_repo.update_fields(
+        session, space.id, category.id, name=name, emoji=emoji or category.emoji
+    )
+    await session.refresh(category)
+    return category
+
+
+async def archive_category(session: AsyncSession, space: Space, category_id: int) -> Category:
+    """Архивная категория не попадает в enum LLM; «Другое» архивировать нельзя."""
+    category = await categories_repo.get(session, space.id, category_id)
+    if category is None or category.is_archived:
+        raise SettingsInputError("Категория не найдена")
+    if category.is_default:
+        raise SettingsInputError("Категорию «Другое» архивировать нельзя")
+    await categories_repo.update_fields(session, space.id, category.id, is_archived=True)
+    await session.refresh(category)
+    return category
+
+
+def parse_thresholds(text: str) -> list[int]:
+    """«80, 100» → [80, 100]; «нет» — без алертов."""
+    if text.strip().lower() in ("нет", "выкл", "off", "0"):
+        return []
+    parts = [p for p in re.split(r"[\s,;]+", text.strip().rstrip("%")) if p]
+    try:
+        values = sorted({int(p.rstrip("%")) for p in parts})
+    except ValueError:
+        raise SettingsInputError(
+            "Пороги — целые проценты через запятую, например «80, 100»"
+        ) from None
+    if not values or any(not 1 <= v <= 200 for v in values):
+        raise SettingsInputError("Пороги — от 1 до 200 %, например «80, 100»")
+    return values
+
+
+async def set_alert_thresholds(session: AsyncSession, space: Space, text: str) -> list[int]:
+    values = parse_thresholds(text)
+    await budgets_repo.replace_alert_rules(session, space.id, values)
+    return values

@@ -74,7 +74,7 @@ WAIT = "⏳ Запишу чуть позже"
 PARSE_FAILED = "Не получилось разобрать, отправьте ещё раз"
 CORRECTION_FAILED = "Не получилось разобрать исправление — попробуйте ещё раз."
 TYPE_CHANGE = "Тип записи менять нельзя. Удалите эту запись кнопкой «🗑 Удалить» и пришлите новую."
-QUESTIONS_LATER = "Отвечать на вопросы о тратах научусь в следующем обновлении."
+QUESTION_UNCLEAR = "Не понял вопрос. Спросите, например: «сколько я потратил на такси в сентябре?»"
 INCOME_EDIT_HINT = "Ответьте на это сообщение исправлением, например: не 50000, а 55000"
 ALREADY_DELETED = "Запись уже удалена"
 BTN_EDIT = "✏ Исправить"
@@ -119,12 +119,17 @@ SETTINGS_CLOSED = "Настройки закрыты."
 RATES_NOT_READY = "Курсы валют ещё не загружены — попробуйте через пару минут."
 
 
-def settings_menu(name: str, base: str, tz: str, month_start_day: int) -> str:
+def settings_menu(
+    name: str, base: str, tz: str, month_start_day: int, alerts: list[int], weekly: bool
+) -> str:
+    thresholds = ", ".join(f"{t}%" for t in alerts) or "выключены"
     return (
         f"Настройки — {name}\n"
         f"Валюта: {base}\n"
         f"Часовой пояс: {tz}\n"
-        f"День начала месяца: {month_start_day}"
+        f"День начала месяца: {month_start_day}\n"
+        f"Алерты: {thresholds}\n"
+        f"Еженедельный отчёт: {'вкл' if weekly else 'выкл'}"
     )
 
 
@@ -165,3 +170,71 @@ TEMPLATE_NOTHING = (
 
 def template_errors(lines: list[str]) -> str:
     return "Не понял строки (нет такой категории или суммы):\n" + "\n".join(f"• {x}" for x in lines)
+
+
+# --- отчёты ---
+NO_RECORDS = "Записей пока нет."
+NO_FAMILIES = (
+    "Вы пока не участник ни одного семейного бюджета. Добавьте бота в групповой чат семьи."
+)
+CHOOSE_FAMILY = "Какой семейный бюджет показать?"
+PRIVATE_ONLY = "Эта команда работает только в личке с ботом."
+PERIOD_HELP = (
+    "Не понял период. Примеры: /report, /report неделя, /report прошлый месяц, "
+    "/report сентябрь, /report 2026-09"
+)
+
+
+# --- остальные пункты /settings ---
+BTN_TIMEZONE = "🕒 Часовой пояс"
+BTN_MONTH_DAY = "📅 День начала месяца"
+BTN_CATEGORIES = "🗂 Категории"
+BTN_ALERTS = "🔔 Алерты"
+BTN_WEEKLY = "🗓 Еженедельный отчёт"
+BTN_ADD = "➕ Добавить"
+BTN_RENAME = "✏ Переименовать"
+BTN_ARCHIVE = "🗄 В архив"
+BTN_BACK = "↩ Назад"
+CHOOSE_MONTH_DAY = "С какого числа начинается бюджетный месяц? Изменение — со следующего месяца."
+CHOOSE_CATEGORY = "Выберите категорию:"
+ASK_CATEGORY_NAME = "Напишите название новой категории, можно с эмодзи: «🐱 Кот»"
+ASK_CATEGORY_RENAME = "Напишите новое название, можно с эмодзи: «🐱 Кот»"
+ASK_ALERTS = "Пришлите пороги в процентах через запятую, например «80, 100». Без алертов — «нет»."
+FROM_NEXT_PERIOD = "Действует со следующего месяца."
+
+
+def timezone_set(tz: str) -> str:
+    return f"Часовой пояс: {tz}. {FROM_NEXT_PERIOD}"
+
+
+def month_day_set(day: int) -> str:
+    return f"День начала месяца: {day}. {FROM_NEXT_PERIOD}"
+
+
+def categories_list(lines: list[str], archived: int) -> str:
+    text = "Категории:\n" + "\n".join(lines)
+    if archived:
+        text += f"\nВ архиве: {archived}"
+    return text
+
+
+def category_added(label: str) -> str:
+    return f"Добавила категорию {label}"
+
+
+def category_renamed(label: str) -> str:
+    return f"Теперь категория называется {label}"
+
+
+def category_archived(label: str) -> str:
+    return f"Категория {label} — в архиве. Старые записи остаются в ней."
+
+
+def alerts_set(values: list[int]) -> str:
+    if not values:
+        return "Алерты выключены."
+    return "Алерты: " + ", ".join(f"{v}%" for v in values)
+
+
+def weekly_set(enabled: bool) -> str:
+    return "Еженедельный отчёт включён." if enabled else "Еженедельный отчёт выключен."

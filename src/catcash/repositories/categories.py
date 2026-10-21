@@ -1,4 +1,4 @@
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from catcash.db.models import Category
@@ -45,3 +45,37 @@ async def list_all(session: AsyncSession, space_id: int) -> list[Category]:
         .order_by(Category.sort_order, Category.id)
     )
     return list((await session.execute(stmt)).scalars())
+
+
+async def create(session: AsyncSession, space_id: int, name: str, emoji: str) -> Category:
+    sort_order = (
+        await session.execute(
+            select(func.coalesce(func.max(Category.sort_order), 0)).where(
+                Category.space_id == space_id, Category.is_default.is_(False)
+            )
+        )
+    ).scalar_one() + 1
+    category = Category(space_id=space_id, name=name, emoji=emoji, sort_order=sort_order)
+    session.add(category)
+    await session.flush()
+    return category
+
+
+async def name_taken(
+    session: AsyncSession, space_id: int, name: str, except_id: int | None = None
+) -> bool:
+    stmt = select(Category.id).where(
+        Category.space_id == space_id, func.lower(Category.name) == name.lower()
+    )
+    if except_id is not None:
+        stmt = stmt.where(Category.id != except_id)
+    return (await session.execute(stmt)).first() is not None
+
+
+async def update_fields(session: AsyncSession, space_id: int, category_id: int, **values) -> None:
+    await session.execute(
+        update(Category)
+        .where(Category.space_id == space_id, Category.id == category_id)
+        .values(**values)
+        .execution_options(synchronize_session="fetch")
+    )

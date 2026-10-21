@@ -138,3 +138,29 @@ async def list_active(session: AsyncSession) -> list[Space]:
     """Задачи планировщика: все активные спейсы; дальше работа идёт с каждым по его space_id."""
     stmt = select(Space).where(Space.status == "active").order_by(Space.id)
     return list((await session.execute(stmt)).scalars())
+
+
+async def list_active_members(session: AsyncSession, space_id: int) -> list[User]:
+    stmt = (
+        select(User)
+        .join(SpaceMember, SpaceMember.user_id == User.id)
+        .where(SpaceMember.space_id == space_id, SpaceMember.left_at.is_(None))
+        .order_by(SpaceMember.joined_at, User.id)
+    )
+    return list((await session.execute(stmt)).scalars())
+
+
+async def list_families_of(session: AsyncSession, user_id: int) -> list[Space]:
+    """Активные семейные спейсы, где пользователь — активный участник (SPEC 8.9, /family)."""
+    stmt = (
+        select(Space)
+        .join(SpaceMember, SpaceMember.space_id == Space.id)
+        .where(
+            SpaceMember.user_id == user_id,
+            SpaceMember.left_at.is_(None),
+            Space.type == "family",
+            Space.status == "active",
+        )
+        .order_by(Space.id)
+    )
+    return list((await session.execute(stmt)).scalars())
