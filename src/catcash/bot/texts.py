@@ -81,3 +81,69 @@ ALREADY_DELETED = "Запись уже удалена"
 BTN_EDIT = "✏ Исправить"
 BTN_DELETE = "🗑 Удалить"
 BTN_CANCEL = "↩ Отмена"
+
+
+def unknown_currency(code: str) -> str:
+    return f"Не знаю валюту {code}"
+
+
+# --- /currency ---
+CURRENCY_USAGE = (
+    "Пример: /currency GEL — суммы без валюты буду записывать в GEL. Выключить — /currency off."
+)
+NEED_START = "Сначала настройте личный бюджет — /start"
+
+
+def input_currency_set(code: str) -> str:
+    return (
+        f"Валюта ввода: {code}. Суммы без валюты буду записывать в {code} "
+        "и пересчитывать в базовую. Выключить — /currency off"
+    )
+
+
+def input_currency_off(base: str) -> str:
+    return f"Валюта ввода выключена — суммы без валюты записываю в {base}."
+
+
+def input_currency_status(code: str | None, base: str) -> str:
+    if code:
+        return f"Валюта ввода: {code} (базовая — {base}). Выключить — /currency off"
+    return f"Валюта ввода не задана — суммы без валюты записываю в {base}.\n{CURRENCY_USAGE}"
+
+
+# --- /settings ---
+BTN_CURRENCY = "💱 Валюта"
+BTN_CLOSE = "Закрыть"
+BTN_RECALC = "✅ Пересчитать"
+CHOOSE_BASE_CURRENCY = "Выберите базовую валюту:"
+SETTINGS_CLOSED = "Настройки закрыты."
+RATES_NOT_READY = "Курсы валют ещё не загружены — попробуйте через пару минут."
+
+
+def settings_menu(name: str, base: str, tz: str, month_start_day: int) -> str:
+    return (
+        f"Настройки — {name}\n"
+        f"Валюта: {base}\n"
+        f"Часовой пояс: {tz}\n"
+        f"День начала месяца: {month_start_day}"
+    )
+
+
+def base_currency_same(code: str) -> str:
+    return f"Базовая валюта уже {code}."
+
+
+def confirm_recalc(old: str, new: str, count: int) -> str:
+    return (
+        f"Сменить базовую валюту {old} → {new}?\n"
+        f"Пересчитать {count} записей по курсу на дату каждой записи?"
+    )
+
+
+def base_currency_changed(code: str, count: int) -> str:
+    suffix = f" Пересчитано записей: {count}." if count else ""
+    return f"✅ Базовая валюта: {code}.{suffix}"
+
+
+def no_rate(code: str) -> str:
+    return f"Нет курса для {code} — базовую валюту не поменяла."

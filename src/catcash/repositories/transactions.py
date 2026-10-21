@@ -84,3 +84,16 @@ async def sum_expenses_between(
         Transaction.spent_at < end,
     )
     return (await session.execute(stmt)).scalar_one()
+
+
+async def list_all(session: AsyncSession, space_id: int) -> list[Transaction]:
+    """Все транзакции спейса, включая удалённые — для пересчёта при смене базовой валюты."""
+    stmt = select(Transaction).where(Transaction.space_id == space_id).order_by(Transaction.id)
+    return list((await session.execute(stmt)).scalars())
+
+
+async def count_live(session: AsyncSession, space_id: int) -> int:
+    stmt = select(func.count()).where(
+        Transaction.space_id == space_id, Transaction.deleted_at.is_(None)
+    )
+    return (await session.execute(stmt)).scalar_one()

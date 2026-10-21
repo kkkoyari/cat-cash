@@ -100,19 +100,20 @@ def test_allocate_without_category():
     assert outcome.reply == parser.WHICH_CATEGORY
 
 
-def test_foreign_currency_before_stage_3():
-    outcome = parser.postprocess(
-        parsed(intent="expense", amount=50, currency="gel", category="Кафе и рестораны"), CTX
-    )
-    assert outcome.kind == "unclear" and "только в RUB" in outcome.reply
-    same = parser.postprocess(parsed(intent="expense", amount=50, currency="rub"), CTX)
-    assert (same.kind, same.parsed.currency) == ("record", "RUB")
+def test_currency_checked_against_rates():
+    ctx = parser.ParseContext(**{**CTX.__dict__, "supported_currencies": frozenset({"USD", "GEL"})})
+    gel = parser.postprocess(parsed(intent="expense", amount=50, currency="gel"), ctx)
+    assert (gel.kind, gel.parsed.currency) == ("record", "GEL")
+    unknown = parser.postprocess(parsed(intent="expense", amount=5, currency="XYZ"), ctx)
+    assert unknown.reply == "Не знаю валюту XYZ"
+    # базовая валюта не требует курсов
+    rub = parser.postprocess(parsed(intent="expense", amount=50, currency="rub"), CTX)
+    assert (rub.kind, rub.parsed.currency) == ("record", "RUB")
 
 
-def test_unknown_currency_with_rates():
-    ctx = parser.ParseContext(**{**CTX.__dict__, "supported_currencies": frozenset({"USD"})})
-    outcome = parser.postprocess(parsed(intent="expense", amount=5, currency="XYZ"), ctx)
-    assert outcome.reply == "Не знаю валюту XYZ"
+def test_no_rates_loaded_yet():
+    outcome = parser.postprocess(parsed(intent="expense", amount=50, currency="USD"), CTX)
+    assert outcome.reply == "Не знаю валюту USD"
 
 
 def test_dates_in_future_and_older_than_a_year():

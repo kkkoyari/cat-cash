@@ -32,8 +32,7 @@ class ParseContext:
     categories: list[str]  # активные категории спейса, по порядку
     default_category: str  # «Другое»
     members: list[str] = field(default_factory=list)
-    # Этап 2: только базовая валюта. С этапа 3 — список валют из таблицы курсов.
-    supported_currencies: frozenset[str] | None = None
+    supported_currencies: frozenset[str] = frozenset()  # валюты последней загрузки курсов
 
 
 @dataclass(frozen=True)
@@ -91,15 +90,12 @@ def postprocess(parsed: ParsedMessage, ctx: ParseContext) -> Outcome:
         return _unclear(parsed, WHICH_CATEGORY)
 
     currency = parsed.currency
-    if currency is not None and currency != ctx.base_currency:
-        if ctx.supported_currencies is None:
-            return _unclear(
-                parsed,
-                f"Пока записываю только в {ctx.base_currency} — "
-                "пришлите сумму без валюты или в этой валюте.",
-            )
-        if currency not in ctx.supported_currencies:
-            return _unclear(parsed, f"Не знаю валюту {currency}")
+    if (
+        currency is not None
+        and currency != ctx.base_currency
+        and currency not in ctx.supported_currencies
+    ):
+        return _unclear(parsed, f"Не знаю валюту {currency}")
 
     if parsed.intent == "allocate":
         return Outcome("allocation", parsed.model_copy(update={"date": None}))

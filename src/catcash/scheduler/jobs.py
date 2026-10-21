@@ -1,12 +1,14 @@
 """Задачи планировщика. Состояние — в БД, каждая задача идемпотентна (SPEC 10)."""
 
 import logging
+from datetime import UTC, datetime
 
 from aiogram import Bot
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from catcash.bot import pipeline
 from catcash.repositories import inbound as inbound_repo
+from catcash.services import currency
 
 log = logging.getLogger(__name__)
 
@@ -29,3 +31,21 @@ async def llm_retry(
                 await session.commit()
         except Exception:
             log.exception("llm_retry failed", extra={"inbound_id": inbound_id})
+
+
+async def fx_refresh(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    provider: currency.RateProvider,
+    only_if_missing: bool = False,
+) -> None:
+    """Загрузка курсов (SPEC 9, 10). Ошибка — в лог, повтор следующим запуском."""
+    try:
+        async with sessionmaker() as session:
+            today = datetime.now(UTC).date()
+            if only_if_missing and await currency.has_rates_for(session, today):
+                return
+            rate_date, count = await currency.refresh_rates(session, provider)
+            await session.commit()
+        log.info("fx rates refreshed", extra={"rate_date": str(rate_date), "count": count})
+    except Exception:
+        log.exception("fx_refresh failed")

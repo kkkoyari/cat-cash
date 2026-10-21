@@ -176,3 +176,24 @@ class FakeLLM:
             raise LLMError("fake failure")
         data = self.responses[user_text]
         return LLMResponse(value=validate(data), data=data, model=model, latency_ms=7)
+
+
+class FakeRates:
+    """Провайдер курсов: 1 USD = rate валюты."""
+
+    source = "fake"
+
+    def __init__(self, rate_date=None, rates=None) -> None:
+        from datetime import date
+        from decimal import Decimal
+
+        self.rate_date = rate_date or date(2026, 10, 21)
+        self.rates = rates or {
+            "USD": Decimal(1), "RUB": Decimal("82.5"), "EUR": Decimal("0.89"),
+            "GEL": Decimal("2.5"), "AMD": Decimal("380"), "KZT": Decimal("450"),
+        }  # fmt: skip
+        self.calls = 0
+
+    async def fetch_latest(self):
+        self.calls += 1
+        return self.rate_date, dict(self.rates)

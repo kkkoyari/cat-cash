@@ -4,13 +4,22 @@ from aiogram import Bot, Dispatcher
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from catcash.bot.handlers import callbacks, commands, edits, membership, messages, start
+from catcash.bot.handlers import (
+    callbacks,
+    commands,
+    edits,
+    membership,
+    messages,
+    start,
+)
+from catcash.bot.handlers import settings as settings_handlers
 from catcash.bot.middlewares import ContextMiddleware, DbSessionMiddleware
 from catcash.bot.pipeline import Deps
 from catcash.config import Settings
 from catcash.db.session import create_engine, create_sessionmaker
 from catcash.llm.client import GeminiClient, LLMClient
 from catcash.scheduler.setup import create_scheduler
+from catcash.services.currency import OpenErApiProvider
 
 log = logging.getLogger(__name__)
 
@@ -26,11 +35,13 @@ def build_dispatcher(
     for observer in (dp.message, dp.edited_message, dp.callback_query):
         observer.outer_middleware(context)
     # Порядок важен: membership ловит служебные сообщения миграции; start — онбординг и ввод
-    # через pending_inputs; edits — reply на карточку раньше, чем messages примет его за запись.
+    # через pending_inputs (как и settings); edits — reply на карточку раньше, чем messages примет
+    # его за запись.
     dp.include_routers(
         membership.create_router(),
         start.create_router(),
         commands.create_router(),
+        settings_handlers.create_router(),
         edits.create_router(),
         callbacks.create_router(),
         messages.create_router(),
@@ -61,7 +72,12 @@ async def run(settings: Settings) -> None:
         max_concurrency=settings.llm_max_concurrency,
     )
     dp = build_dispatcher(sessionmaker, settings, llm)
-    scheduler = create_scheduler(bot, sessionmaker, Deps(llm=llm, settings=settings))
+    scheduler = create_scheduler(
+        bot,
+        sessionmaker,
+        Deps(llm=llm, settings=settings),
+        OpenErApiProvider(settings.fx_api_url),
+    )
     attach_scheduler(dp, scheduler)
     log.info("starting polling")
     try:

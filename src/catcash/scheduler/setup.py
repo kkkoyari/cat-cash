@@ -1,13 +1,19 @@
+from datetime import UTC, datetime
+
 from aiogram import Bot
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from catcash.bot.pipeline import Deps
 from catcash.scheduler import jobs
+from catcash.services.currency import RateProvider
 
 
 def create_scheduler(
-    bot: Bot, sessionmaker: async_sessionmaker[AsyncSession], deps: Deps
+    bot: Bot,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    deps: Deps,
+    rate_provider: RateProvider,
 ) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(
         timezone="UTC",
@@ -19,5 +25,15 @@ def create_scheduler(
         minutes=5,
         id="llm_retry",
         kwargs={"bot": bot, "sessionmaker": sessionmaker, "deps": deps},
+    )
+    fx_kwargs = {"sessionmaker": sessionmaker, "provider": rate_provider}
+    scheduler.add_job(jobs.fx_refresh, "cron", hour=0, minute=15, id="fx_refresh", kwargs=fx_kwargs)
+    # При старте — если курсов за сегодня (UTC) ещё нет.
+    scheduler.add_job(
+        jobs.fx_refresh,
+        "date",
+        run_date=datetime.now(UTC),
+        id="fx_refresh_startup",
+        kwargs=fx_kwargs | {"only_if_missing": True},
     )
     return scheduler

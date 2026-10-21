@@ -1,7 +1,6 @@
 """/start и онбординг личного спейса: валюта → часовой пояс → подсказка (SPEC 8.2)."""
 
 import logging
-import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -12,37 +11,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from catcash.bot import keyboards, texts
 from catcash.bot.callback_data import OnboardingCb
+from catcash.bot.filters import CURRENCY_RE, PendingInputFilter
 from catcash.bot.middlewares import defaults_from
 from catcash.config import Settings
 from catcash.db.models import Space, User
 from catcash.repositories import pending_inputs
-from catcash.services import spaces, timeutil
+from catcash.services import currency, spaces, timeutil
 
 log = logging.getLogger(__name__)
 
 PENDING_TTL = timedelta(minutes=10)
 PENDING_CURRENCY = "currency_custom"
-CURRENCY_RE = re.compile(r"^[A-Za-z]{3}$")
 
 
 class NoSpace(Filter):
     async def __call__(self, event: Any, space: Space | None = None) -> bool:
         return space is None
-
-
-class PendingInputFilter(Filter):
-    def __init__(self, *kinds: str) -> None:
-        self.kinds = kinds
-
-    async def __call__(
-        self, message: Message, session: AsyncSession, user: User
-    ) -> bool | dict[str, Any]:
-        pending = await pending_inputs.get_active(
-            session, user.id, message.chat.id, datetime.now(UTC)
-        )
-        if pending is None or pending.kind not in self.kinds:
-            return False
-        return {"pending": pending}
 
 
 async def _start_onboarding(
@@ -126,8 +110,14 @@ async def on_currency_code(
     if space is None or not CURRENCY_RE.match(code):
         await message.answer(texts.BAD_CURRENCY_CODE, reply_markup=keyboards.force_reply("KZT"))
         return
+    code = code.upper()
+    if not await currency.is_known(session, code):
+        await message.answer(
+            texts.unknown_currency(code), reply_markup=keyboards.force_reply("KZT")
+        )
+        return
     await pending_inputs.remove(session, user.id, message.chat.id)
-    if not await spaces.set_onboarding_currency(session, space, code.upper()):
+    if not await spaces.set_onboarding_currency(session, space, code):
         await message.answer(texts.CURRENCY_LOCKED)
         return
     await message.answer(texts.currency_chosen(space.base_currency))

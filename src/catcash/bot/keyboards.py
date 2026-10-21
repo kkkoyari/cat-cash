@@ -7,7 +7,7 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from catcash.bot import texts
-from catcash.bot.callback_data import OnboardingCb, TxCb
+from catcash.bot.callback_data import OnboardingCb, SettingsCb, TxCb
 from catcash.db.models import Category
 from catcash.services import timeutil
 
@@ -68,5 +68,31 @@ def transaction_categories(tx_id: int, categories: list[Category]) -> InlineKeyb
             callback_data=TxCb(action="cat", id=tx_id, category_id=category.id),
         )
     builder.button(text=texts.BTN_CANCEL, callback_data=TxCb(action="cancel", id=tx_id))
+    builder.adjust(2)
+    return builder.as_markup()
+
+
+def settings_menu() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text=texts.BTN_CURRENCY, callback_data=SettingsCb(action="cur"))
+    builder.button(text=texts.BTN_CLOSE, callback_data=SettingsCb(action="close"))
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def settings_currency() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for code in ONBOARDING_CURRENCIES:
+        builder.button(text=code, callback_data=SettingsCb(action="set", value=code))
+    builder.button(text=texts.CURRENCY_OTHER, callback_data=SettingsCb(action="other"))
+    builder.button(text=texts.BTN_CANCEL, callback_data=SettingsCb(action="menu"))
+    builder.adjust(4, 2)
+    return builder.as_markup()
+
+
+def confirm_recalc(code: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text=texts.BTN_RECALC, callback_data=SettingsCb(action="confirm", value=code))
+    builder.button(text=texts.BTN_CANCEL, callback_data=SettingsCb(action="menu"))
     builder.adjust(2)
     return builder.as_markup()

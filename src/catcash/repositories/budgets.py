@@ -125,3 +125,19 @@ async def closed_leftover_and_allocations(session: AsyncSession, space_id: int) 
     leftover = (await session.execute(leftover_stmt)).scalar_one()
     allocated_total = (await session.execute(allocated_stmt)).scalar_one()
     return leftover, allocated_total
+
+
+async def list_allocations(session: AsyncSession, space_id: int) -> list[BudgetAllocation]:
+    stmt = (
+        select(BudgetAllocation)
+        .where(BudgetAllocation.space_id == space_id)
+        .order_by(BudgetAllocation.id)
+    )
+    return list((await session.execute(stmt)).scalars())
+
+
+async def count_live_allocations(session: AsyncSession, space_id: int) -> int:
+    stmt = select(func.count()).where(
+        BudgetAllocation.space_id == space_id, BudgetAllocation.deleted_at.is_(None)
+    )
+    return (await session.execute(stmt)).scalar_one()

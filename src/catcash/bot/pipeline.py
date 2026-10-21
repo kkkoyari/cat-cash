@@ -26,7 +26,7 @@ from catcash.repositories import inbound as inbound_repo
 from catcash.repositories import spaces as spaces_repo
 from catcash.repositories import transactions as transactions_repo
 from catcash.repositories import users as users_repo
-from catcash.services import budgets, records, timeutil
+from catcash.services import budgets, currency, records, timeutil
 from catcash.services.records import Catalog
 
 log = logging.getLogger(__name__)
@@ -132,32 +132,20 @@ async def deliver(
     }
 
     if outcome.kind == "record":
-        if existing is not None and existing.type == records.TX_TYPES[outcome.parsed.intent]:
-            tx = await records.update_transaction(
-                session, space, catalog, existing, outcome.parsed,
-                editor_id=author.id, now=now, raw_text=inbound.text,
-            )  # fmt: skip
-            await refresh_card(bot, session, space, tx)
-        else:
-            if existing is not None:
-                await records.soft_delete(session, space, existing, author.id, now)
-                await _mark_card_deleted(bot, existing, author.first_name)
-            tx = await records.create_transaction(
-                session, space, catalog, outcome.parsed,
-                author_id=author.id, raw_text=inbound.text,
-                message_sent_at=inbound.message_sent_at, source_chat_id=inbound.chat_id,
-                source_message_id=inbound.message_id, inbound_message_id=inbound.id, now=now,
-            )  # fmt: skip
-            card = await bot.send_message(
+        try:
+            await _save_record(
+                bot, session, space, inbound, author, outcome, catalog, existing, now
+            )
+        except currency.UnsupportedCurrencyError as exc:
+            # курс пропал между проверкой и сохранением (или нет курса базовой валюты)
+            await bot.send_message(
                 inbound.chat_id,
-                await render_card(session, space, tx),
+                texts.unknown_currency(exc.currency),
                 reply_parameters=_reply_to(inbound.message_id),
-                reply_markup=keyboards.transaction_card(tx.id),
             )
-            await transactions_repo.update_fields(
-                session, space.id, tx.id, bot_message_id=card.message_id
-            )
-        fields.update(status="parsed", result_kind="transaction")
+            fields.update(status="unclear", result_kind="unclear")
+        else:
+            fields.update(status="parsed", result_kind="transaction")
     else:
         if existing is not None:  # исходное сообщение отредактировали, и записи в нём больше нет
             await records.soft_delete(session, space, existing, author.id, now)
@@ -182,6 +170,44 @@ async def deliver(
             "latency_ms": response.latency_ms,
         },
     )
+
+
+async def _save_record(
+    bot: Bot,
+    session: AsyncSession,
+    space: Space,
+    inbound: InboundMessage,
+    author: User,
+    outcome: parser.Outcome,
+    catalog: Catalog,
+    existing: Transaction | None,
+    now: datetime,
+) -> None:
+    """Создаёт запись или обновляет ту, что уже есть для этого исходного сообщения."""
+    if existing is not None and existing.type == records.TX_TYPES[outcome.parsed.intent]:
+        tx = await records.update_transaction(
+            session, space, catalog, existing, outcome.parsed,
+            editor_id=author.id, now=now, raw_text=inbound.text,
+            fallback_currency=await records.default_currency(session, space, author.id),
+        )  # fmt: skip
+        await refresh_card(bot, session, space, tx)
+        return
+    tx = await records.create_transaction(
+        session, space, catalog, outcome.parsed,
+        author_id=author.id, raw_text=inbound.text,
+        message_sent_at=inbound.message_sent_at, source_chat_id=inbound.chat_id,
+        source_message_id=inbound.message_id, inbound_message_id=inbound.id, now=now,
+    )  # fmt: skip
+    if existing is not None:  # тип записи сменился: старую удаляем, новую создаём
+        await records.soft_delete(session, space, existing, author.id, now)
+        await _mark_card_deleted(bot, existing, author.first_name)
+    card = await bot.send_message(
+        inbound.chat_id,
+        await render_card(session, space, tx),
+        reply_parameters=_reply_to(inbound.message_id),
+        reply_markup=keyboards.transaction_card(tx.id),
+    )
+    await transactions_repo.update_fields(session, space.id, tx.id, bot_message_id=card.message_id)
 
 
 async def process_inbound(
@@ -297,10 +323,16 @@ async def handle_correction(
         return
     try:
         tx = await records.update_transaction(
-            session, space, catalog, tx, outcome.parsed, editor_id=editor.id, now=now
-        )
+            session, space, catalog, tx, outcome.parsed,
+            editor_id=editor.id, now=now, fallback_currency=tx.original_currency,
+        )  # fmt: skip
     except records.RecordTypeChangeError:
         await bot.send_message(chat_id, texts.TYPE_CHANGE, reply_parameters=reply)
+        return
+    except currency.UnsupportedCurrencyError as exc:
+        await bot.send_message(
+            chat_id, texts.unknown_currency(exc.currency), reply_parameters=reply
+        )
         return
     await refresh_card(bot, session, space, tx)
 

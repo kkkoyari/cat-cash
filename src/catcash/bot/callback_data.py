@@ -14,3 +14,10 @@ class TxCb(CallbackData, prefix="tx"):
     action: str
     id: int
     category_id: int = 0
+
+
+class SettingsCb(CallbackData, prefix="st"):
+    """action: cur, set (value=код), other, confirm (value=код), menu, close (SPEC 8.10)."""
+
+    action: str
+    value: str = ""

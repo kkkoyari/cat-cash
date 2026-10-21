@@ -122,3 +122,13 @@ async def list_active_member_names(session: AsyncSession, space_id: int) -> list
         .order_by(SpaceMember.joined_at, User.id)
     )
     return list((await session.execute(stmt)).scalars())
+
+
+async def set_input_currency(
+    session: AsyncSession, space_id: int, user_id: int, code: str | None
+) -> None:
+    await session.execute(
+        update(SpaceMember)
+        .where(SpaceMember.space_id == space_id, SpaceMember.user_id == user_id)
+        .values(input_currency=code)
+    )

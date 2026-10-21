@@ -72,11 +72,24 @@ def _spent_at(parsed: ParsedMessage, space: Space, fallback: datetime) -> dateti
     return timeutil.local_noon_utc(parsed.date, space.timezone)
 
 
+async def default_currency(session: AsyncSession, space: Space, user_id: int) -> str:
+    """Валюта, если в тексте её нет: /currency участника → базовая валюта спейса (SPEC 8.4)."""
+    member = await spaces_repo.get_active_member(session, space.id, user_id)
+    if member is not None and member.input_currency:
+        return member.input_currency.strip()
+    return space.base_currency
+
+
 async def _money_fields(
-    session: AsyncSession, space: Space, parsed: ParsedMessage, spent_at: datetime
+    session: AsyncSession,
+    space: Space,
+    parsed: ParsedMessage,
+    spent_at: datetime,
+    fallback_currency: str,
 ) -> dict[str, Any]:
+    """UnsupportedCurrencyError — нет курса для валюты записи или базовой."""
     assert parsed.amount is not None
-    original_currency = parsed.currency or space.base_currency
+    original_currency = parsed.currency or fallback_currency
     conversion = await currency.convert(
         session,
         parsed.amount,
@@ -130,7 +143,9 @@ async def create_transaction(
         message_sent_at=message_sent_at,
         source_chat_id=source_chat_id,
         source_message_id=source_message_id,
-        **await _money_fields(session, space, parsed, spent_at),
+        **await _money_fields(
+            session, space, parsed, spent_at, await default_currency(session, space, author_id)
+        ),
     )
 
 
@@ -143,9 +158,13 @@ async def update_transaction(
     *,
     editor_id: int,
     now: datetime,
+    fallback_currency: str,
     raw_text: str | None = None,
 ) -> Transaction:
-    """Полная правка записи (reply на карточку, редактирование исходного сообщения)."""
+    """Полная правка записи (reply на карточку, редактирование исходного сообщения).
+
+    fallback_currency — валюта, если модель её не вернула.
+    """
     if TX_TYPES.get(parsed.intent) != tx.type:
         raise RecordTypeChangeError
     spent_at = _spent_at(parsed, space, tx.spent_at if parsed.date else tx.message_sent_at)
@@ -155,7 +174,7 @@ async def update_transaction(
         "note": parsed.note,
         "spent_at": spent_at,
         "updated_by_user_id": editor_id,
-        **await _money_fields(session, space, parsed, spent_at),
+        **await _money_fields(session, space, parsed, spent_at, fallback_currency),
     }
     if raw_text is not None:
         values["raw_text"] = raw_text
