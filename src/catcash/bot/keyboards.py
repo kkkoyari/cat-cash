@@ -1,0 +1,51 @@
+from aiogram.types import (
+    ForceReply,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+)
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+from catcash.bot import texts
+from catcash.bot.callback_data import OnboardingCb
+from catcash.services import timeutil
+
+ONBOARDING_CURRENCIES = ("RUB", "USD", "EUR", "GEL")
+
+
+def onboarding_currency() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for code in ONBOARDING_CURRENCIES:
+        builder.button(text=code, callback_data=OnboardingCb(action="cur", value=code))
+    builder.button(text=texts.CURRENCY_OTHER, callback_data=OnboardingCb(action="cur_other"))
+    builder.adjust(4, 1)
+    return builder.as_markup()
+
+
+def onboarding_timezone(guessed: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text=texts.TZ_YES, callback_data=OnboardingCb(action="tz", value=guessed))
+    builder.button(text=texts.TZ_LIST, callback_data=OnboardingCb(action="tz_list"))
+    builder.adjust(2)
+    return builder.as_markup()
+
+
+def timezone_list() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for tz in timeutil.POPULAR_TIMEZONES:
+        label = f"{tz.split('/')[-1].replace('_', ' ')} ({timeutil.utc_offset_label(tz)})"
+        builder.button(text=label, callback_data=OnboardingCb(action="tz", value=tz))
+    builder.adjust(2)
+    return builder.as_markup()
+
+
+def request_location() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=texts.SEND_LOCATION, request_location=True)]],
+        resize_keyboard=True,
+        one_time_keyboard=True,
+    )
+
+
+def force_reply(placeholder: str | None = None) -> ForceReply:
+    return ForceReply(force_reply=True, input_field_placeholder=placeholder)

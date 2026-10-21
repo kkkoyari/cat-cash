@@ -1,0 +1,53 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project status
+
+CatCash is a Telegram bot for personal and family budgeting (Russian-language UI). **`SPEC.md` is the source of truth** (written in Russian). Implementation proceeds by the stages in SPEC.md §14 (MVP = stages 1–5); a stage is done only when its acceptance criteria are met and tests pass. Stage 1 (skeleton, full schema, `/start` onboarding, family spaces) is implemented; check SPEC.md §15 for decisions already taken during implementation.
+
+Rules from SPEC.md §0 that govern all work:
+- Anything not described in SPEC.md is out of scope — do not add features. If a decision is unavoidable, pick the simplest option and record it with a date in SPEC.md §15 ("Журнал решений").
+- Identifiers in code, DB and logs are English; all user-facing strings are Russian and live in one module, `bot/texts.py`.
+- Money is always `Decimal` / `numeric(14,2)` (rates `numeric(18,8)`), never `float`. Rounding: `ROUND_HALF_UP` to 2 places.
+- Times in the DB are UTC `timestamptz` only; local time (IANA zone per space) is used only for display, relative-date parsing and month boundaries.
+
+## Commands
+
+Dependencies are managed with uv (`uv.lock`); run tools via `uv run` or `.venv/bin/`.
+
+- Install: `uv sync`
+- Run locally: `uv run alembic upgrade head && uv run python -m catcash` (needs `.env`, see `.env.example`)
+- Full stack: `docker compose up` (Postgres 16 + bot; deployed via Dockge)
+- Lint/format: `uv run ruff check .` / `uv run ruff format .`
+- Tests: `uv run pytest` — unit tests, integration tests against a **real Postgres**, and handler tests that feed updates to a real Dispatcher with a fake Bot (`tests/fakes.py`)
+- Single test: `uv run pytest tests/unit/test_timeutil.py::test_period_bounds`
+- Golden LLM tests against real Gemini (manual only, excluded by default via `addopts`): `uv run pytest -m llm`
+- New migration: `uv run alembic revision --autogenerate -m "..."`, then review it (autogenerate puts the circular `users.personal_space_id` FK inline; it must stay a separate `create_foreign_key` step) and confirm with `uv run alembic check`
+
+Integration tests use `TEST_DATABASE_URL` (default `postgresql+asyncpg://localhost/catcash_test`; create it with `createdb catcash_test`). The session fixture drops and recreates the `public` schema and runs Alembic migrations, then each test truncates all tables.
+
+Config is via `.env` (pydantic-settings); see SPEC.md §5 for variables. Gemini model names are changed only through `.env`.
+
+## Architecture
+
+Stack: Python 3.12, aiogram 3 (long polling, no webhook), SQLAlchemy 2.0 async + asyncpg + Alembic, Pydantic v2, `google-genai` with structured output, APScheduler 3.x in-process, httpx, timezonefinder. No Redis/queues/workers — memory budget is bot ≤ 300 MB, Postgres ≤ 512 MB.
+
+Package layout is `src/catcash/` (full tree in SPEC.md §4). Strict layering:
+- `bot/handlers` → `services` → `repositories`. Handlers never write SQL; services never import aiogram; `repositories/` is the only layer that writes SQL.
+- Every repository function touching space data takes `space_id` explicitly and filters by it. All data access goes through `services.context.require_member(user_id, space_id)`.
+- Handler modules expose `create_router()` (not a module-level router) because an aiogram Router can attach to only one Dispatcher. `bot/app.py:build_dispatcher` wires `DbSessionMiddleware` (one session/transaction per update, commit after the handler) and `ContextMiddleware` (puts `user` and `space` into handler kwargs; `space is None` means a private chat that still needs onboarding). Router order matters: membership → start (onboarding, `pending_inputs` text input) → commands.
+- `llm/` wraps Gemini (timeout, one retry, semaphore). The LLM never generates SQL — for questions it returns only query parameters that `services.reports.answer_query` maps onto prewritten queries. The LLM client sits behind an interface so tests can swap in a fake.
+
+Key domain concepts (glossary in SPEC.md §2):
+- **Space** = unit of isolation. Private chat → `personal` space; each group chat → its own `family` space. Spaces are fully independent; personal data must never reach a group chat.
+- **Extra balance and leftovers are computed, never stored** — via the formulas in SPEC.md §6.1 (the source of truth). This is what makes backdated edits/deletes in closed months correct. `leftover_snapshot` is only for the month-end message.
+- **Periods**: exactly one open `budget_period` per active space; `ensure_open_period` copies `budget_defaults` into `budget_limits`. Template/timezone/month-start-day changes apply from the next period. Backdated spend into a month with no period creates a *closed* period with empty limits.
+- **Message pipeline** (SPEC.md §8.3): context middleware → reply-to-card goes to correction flow → `INSERT inbound_messages ... ON CONFLICT (chat_id, message_id) DO NOTHING` for idempotency → Gemini parse with dynamic enum of categories/members → post-validation rules (§7.4) → dispatch by intent (expense/income, allocate, question, unclear). On LLM failure the message goes to `pending` and the `llm_retry` job re-parses it.
+- One message = one record; multiple records are rejected. There is no confirmation step — the bot saves immediately and shows a card with Edit/Delete buttons. Deletes are soft (`deleted_at`).
+- Scheduler jobs (`fx_refresh`, `period_roll`, `weekly_report`, `llm_retry`, `backup`) keep state in the DB and must be idempotent via `job_runs`. Settings text input uses the `pending_inputs` table, not in-memory FSM.
+- Currency rates: stored as USD-based rows; cross rate A→B on date d uses the latest row ≤ d for each side.
+
+Logs must not contain message text or amounts — only ids, intent, latency, statuses.
+
+SPEC.md §7.5 holds the golden parsing examples (fixtures for unit post-processing tests and the `llm` test suite); §12 lists required test coverage per level.

@@ -1,0 +1,114 @@
+from datetime import datetime
+
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from catcash.db.models import Space, SpaceMember
+
+
+async def create_personal_space(
+    session: AsyncSession, *, owner_user_id: int, name: str, base_currency: str, timezone: str
+) -> Space:
+    space = Space(
+        type="personal",
+        name=name,
+        owner_user_id=owner_user_id,
+        base_currency=base_currency,
+        timezone=timezone,
+    )
+    session.add(space)
+    await session.flush()
+    return space
+
+
+async def insert_family_space(
+    session: AsyncSession,
+    *,
+    telegram_chat_id: int,
+    owner_user_id: int,
+    name: str,
+    base_currency: str,
+    timezone: str,
+) -> Space | None:
+    """Вставляет семейный спейс; None, если спейс для этого чата уже есть."""
+    stmt = (
+        insert(Space)
+        .values(
+            type="family",
+            name=name,
+            telegram_chat_id=telegram_chat_id,
+            owner_user_id=owner_user_id,
+            base_currency=base_currency,
+            timezone=timezone,
+        )
+        .on_conflict_do_nothing(index_elements=[Space.telegram_chat_id])
+        .returning(Space)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def get(session: AsyncSession, space_id: int) -> Space | None:
+    return await session.get(Space, space_id)
+
+
+async def get_by_chat_id(session: AsyncSession, telegram_chat_id: int) -> Space | None:
+    stmt = select(Space).where(Space.telegram_chat_id == telegram_chat_id)
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def update_space(session: AsyncSession, space_id: int, **values: object) -> None:
+    await session.execute(
+        update(Space)
+        .where(Space.id == space_id)
+        .values(**values)
+        .execution_options(synchronize_session="fetch")
+    )
+
+
+async def update_chat_id(session: AsyncSession, old_chat_id: int, new_chat_id: int) -> bool:
+    result = await session.execute(
+        update(Space)
+        .where(Space.telegram_chat_id == old_chat_id)
+        .values(telegram_chat_id=new_chat_id)
+        .execution_options(synchronize_session="fetch")
+    )
+    return result.rowcount > 0  # type: ignore[attr-defined]
+
+
+async def upsert_member(session: AsyncSession, space_id: int, user_id: int, role: str) -> None:
+    """Добавляет участника или возвращает вышедшего; существующую роль не понижает."""
+    stmt = (
+        insert(SpaceMember)
+        .values(space_id=space_id, user_id=user_id, role=role)
+        .on_conflict_do_update(
+            index_elements=[SpaceMember.space_id, SpaceMember.user_id],
+            set_={"left_at": None},
+        )
+    )
+    await session.execute(stmt)
+
+
+async def get_active_member(
+    session: AsyncSession, space_id: int, user_id: int
+) -> SpaceMember | None:
+    stmt = select(SpaceMember).where(
+        SpaceMember.space_id == space_id,
+        SpaceMember.user_id == user_id,
+        SpaceMember.left_at.is_(None),
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def mark_member_left(
+    session: AsyncSession, space_id: int, user_id: int, left_at: datetime
+) -> None:
+    await session.execute(
+        update(SpaceMember)
+        .where(
+            SpaceMember.space_id == space_id,
+            SpaceMember.user_id == user_id,
+            SpaceMember.left_at.is_(None),
+        )
+        .values(left_at=left_at)
+    )
