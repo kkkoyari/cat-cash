@@ -116,7 +116,8 @@ catcash/
 | Переменная | Пример / по умолчанию | Назначение |
 | --- | --- | --- |
 | `BOT_TOKEN` | — | Токен Telegram-бота |
-| `DATABASE_URL` | `postgresql+asyncpg://catcash:***@db:5432/catcash` | Подключение к БД |
+| `DATABASE_URL` | `postgresql+asyncpg://catcash:***@db:5432/catcash` | Подключение к БД (пользователь, пароль, хост, база) |
+| `DB_SCHEMA` | `public` | Схема Postgres бота; задаётся через `search_path` соединения. На сервере — своя схема у каждого бота |
 | `GEMINI_API_KEY` | — | Ключ Google AI Studio |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Модель разбора записей |
 | `GEMINI_MODEL_QUESTIONS` | `gemini-3.6-flash` | Модель для вопросов свободным текстом |
@@ -646,7 +647,7 @@ Inline-меню; текстовый ввод — через `pending_inputs` и 
 | `period_roll` | cron каждый час в :05 | Для каждого активного спейса: если `now ≥ open_period.period_end` — закрыть период (`status='closed'`, `leftover_snapshot`, `closed_at`), открыть новый из шаблона и отправить итог (ниже). Ключ в `job_runs`: `space:{id}:{period_start}` |
 | `weekly_report` | cron каждый час в :00 | Спейсам с `weekly_report_enabled`, у которых сейчас местный понедельник 10:00–10:59, — отчёт за прошедшие 7 дней + состояние бюджета. Ключ `space:{id}:{monday_date}` |
 | `llm_retry` | interval 5 минут | Доразбор `inbound_messages` со статусом `pending` (7.7) |
-| `backup` | cron 03:00 UTC | `pg_dump | gzip` в `BACKUP_DIR/catcash-YYYYMMDD.sql.gz`, удалить файлы старше `BACKUP_KEEP_DAYS` |
+| `backup` | cron 03:00 UTC | `pg_dump -n $DB_SCHEMA | gzip` (только схема бота) в `BACKUP_DIR/catcash-YYYYMMDD.sql.gz`, удалить файлы старше `BACKUP_KEEP_DAYS` |
 
 Итог месяца:
 
@@ -662,37 +663,31 @@ Inline-меню; текстовый ввод — через `pending_inputs` и 
 
 **Dockerfile:** `python:3.12-slim`, пакет `postgresql-client` (для `pg_dump`), зависимости из `pyproject.toml`, непривилегированный пользователь. `CMD`: `alembic upgrade head && python -m catcash`.
 
-**docker-compose.yml** (для Dockge):
+**docker-compose.yml** — сервер (Dockge). Postgres общий для нескольких ботов и развёрнут отдельным стеком; сервиса `db` в файле нет, бот подключается к нему по внешней сети `backend_net`. `DATABASE_URL` (пользователь и пароль бота, хост — имя контейнера Postgres в `backend_net`) и `DB_SCHEMA` берутся из `.env`. Запуск: `docker compose up -d --build`. Локального compose со встроенным Postgres нет: для разработки бот подключается к серверному Postgres через SSH-туннель, тесты — к локальному Postgres (`TEST_DATABASE_URL`).
 
 ```yaml
 services:
-  db:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: catcash
-      POSTGRES_USER: catcash
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=20"]
-    volumes: [pgdata:/var/lib/postgresql/data]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U catcash"]
-      interval: 10s
-      retries: 5
-    mem_limit: 512m
-    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
   bot:
     build: .
     restart: unless-stopped
     env_file: .env
-    depends_on:
-      db: {condition: service_healthy}
     volumes: [backups:/backups]
+    networks: [backend_net]
     mem_limit: 300m
     logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+networks:
+  backend_net:
+    external: true
 volumes:
-  pgdata:
   backups:
+```
+
+Подготовка общего Postgres (один раз, под администратором БД). Схема принадлежит пользователю бота, поэтому миграции Alembic работают от его имени без дополнительных грантов; `alembic_version` тоже лежит в этой схеме. Если схемы нет, `alembic upgrade` останавливается с ошибкой.
+
+```sql
+CREATE ROLE catcash LOGIN PASSWORD '…';
+GRANT CONNECT ON DATABASE <база> TO catcash;
+CREATE SCHEMA catcash AUTHORIZATION catcash;
 ```
 
 **Настройка бота в BotFather:** выключить privacy mode (`/setprivacy` → Disable), иначе в группах бот видит только команды. Если бот был добавлен в группу до выключения — удалить и добавить заново. Задать список команд (`/setcommands`).
@@ -721,7 +716,7 @@ LLM-клиент — за интерфейсом; в тестах подменя
 ## 14. Этапы и критерии приёмки
 
 **Этап 1. Каркас.** Репозиторий по разделу 4, конфиг, Docker/compose, Alembic со всей схемой раздела 6, middleware контекста, `/start` с онбордингом, создание семейного спейса при добавлении в группу, стартовые категории, правила алертов, открытый период.
-Приёмка: `docker compose up` поднимает бот и БД в Dockge; `/start` в личке создаёт личный спейс с выбранными валютой и поясом; добавление в группу создаёт семейный спейс и шлёт приветствие; повторный `/start` не создаёт дублей.
+Приёмка: `docker compose up` поднимает бот в Dockge и он подключается к общему Postgres; `/start` в личке создаёт личный спейс с выбранными валютой и поясом; добавление в группу создаёт семейный спейс и шлёт приветствие; повторный `/start` не создаёт дублей.
 
 **Этап 2. Запись.** LLM-клиент и парсер (7), pipeline 8.3, расходы и доходы (8.4) пока только в базовой валюте, карточки, кнопки и правка (8.6), edited_message, `llm_retry`.
 Приёмка: все строки 7.5 кроме валютных дают верную запись или переспрос; «Исправить» меняет категорию; «Удалить» помечает запись удалённой; reply «не 1200, а 1100» меняет сумму; повторная доставка апдейта не создаёт дубль; при выключенном ключе Gemini сообщение переходит в `pending` и доразбирается после включения.
@@ -772,3 +767,5 @@ LLM-клиент — за интерфейсом; в тестах подменя
 - 2026-10-21 (этап 1). Семейный спейс, созданный по первому сообщению в группе (бот добавлен до запуска), получает владельцем автора сообщения и приветствие. Служебные сообщения (вход/выход участников, смена названия и т.п.) спейсов не создают; сообщения миграции в супергруппу обрабатываются в обе стороны (`migrate_to_chat_id` и `migrate_from_chat_id`), идемпотентно.
 - 2026-10-21 (этап 1). `/help` реализован уже на этапе 1 (статический текст).
 - 2026-10-21 (этап 1). Образ — `python:3.12-slim-trixie`: в trixie `postgresql-client` 17, его `pg_dump` совместим с сервером 16 (в bookworm клиент 15 — не совместим). Зависимости ставятся через `uv sync --frozen` по `uv.lock`.
+- 2026-10-21. Compose разделён: `docker-compose.yml` (бот + встроенный Postgres, локально) и `docker-compose.prod.yml` (только бот, внешний общий Postgres в сети `backend_net`). Добавлена настройка `DB_SCHEMA`: все таблицы бота и `alembic_version` — в своей схеме через `search_path` соединения asyncpg; схему и пользователя заранее создаёт администратор БД. Бэкап (этап 5) дампит только эту схему. `pg_dump` из образа — версии 17: сервер Postgres должен быть не новее 17.
+- 2026-10-21. Локальный compose со встроенным Postgres удалён; `docker-compose.yml` — только бот в сети `backend_net`. Лимит памяти Postgres из раздела 3 теперь задаётся в стеке общего Postgres, не в этом репозитории.

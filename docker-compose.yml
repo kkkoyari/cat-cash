@@ -1,28 +1,18 @@
+# Сервер (Dockge): только бот. Postgres общий для всех ботов и живёт в отдельном стеке;
+# бот ходит к нему по внешней сети backend_net.
+# Подключение — из .env: DATABASE_URL (пользователь, пароль, хост, база) и DB_SCHEMA.
+# Запуск: docker compose up -d --build
 services:
-  db:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: catcash
-      POSTGRES_USER: catcash
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=20"]
-    volumes: [pgdata:/var/lib/postgresql/data]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U catcash"]
-      interval: 10s
-      retries: 5
-    mem_limit: 512m
-    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
   bot:
     build: .
     restart: unless-stopped
     env_file: .env
-    depends_on:
-      db: {condition: service_healthy}
     volumes: [backups:/backups]
+    networks: [backend_net]
     mem_limit: 300m
     logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+networks:
+  backend_net:
+    external: true
 volumes:
-  pgdata:
   backups:

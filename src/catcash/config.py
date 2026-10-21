@@ -1,7 +1,10 @@
+import re
 from functools import lru_cache
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+SCHEMA_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 
 _ENV = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
@@ -12,6 +15,15 @@ class DatabaseSettings(BaseSettings):
     model_config = _ENV
 
     database_url: str
+    # Схема Postgres бота. На общем сервере у каждого бота своя схема и свой пользователь.
+    db_schema: str = "public"
+
+    @field_validator("db_schema")
+    @classmethod
+    def _check_schema(cls, value: str) -> str:
+        if not SCHEMA_RE.match(value):
+            raise ValueError("DB_SCHEMA: только строчные латинские буквы, цифры и _")
+        return value
 
 
 class Settings(DatabaseSettings):

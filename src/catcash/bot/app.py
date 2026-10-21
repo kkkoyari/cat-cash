@@ -28,7 +28,7 @@ def build_dispatcher(
 
 
 async def run(settings: Settings) -> None:
-    engine = create_engine(settings.database_url)
+    engine = create_engine(settings.database_url, settings.db_schema)
     bot = Bot(settings.bot_token.get_secret_value())
     dp = build_dispatcher(create_sessionmaker(engine), settings)
     log.info("starting polling")

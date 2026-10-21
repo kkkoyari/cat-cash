@@ -18,7 +18,7 @@ Dependencies are managed with uv (`uv.lock`); run tools via `uv run` or `.venv/b
 
 - Install: `uv sync`
 - Run locally: `uv run alembic upgrade head && uv run python -m catcash` (needs `.env`, see `.env.example`)
-- Full stack: `docker compose up` (Postgres 16 + bot; deployed via Dockge)
+- Server: `docker compose up -d --build` runs the bot only. It joins the external `backend_net` network and reaches a shared Postgres used by several bots. There is no bundled-Postgres compose: local runs connect to the server DB through an SSH tunnel.
 - Lint/format: `uv run ruff check .` / `uv run ruff format .`
 - Tests: `uv run pytest` — unit tests, integration tests against a **real Postgres**, and handler tests that feed updates to a real Dispatcher with a fake Bot (`tests/fakes.py`)
 - Single test: `uv run pytest tests/unit/test_timeutil.py::test_period_bounds`
@@ -27,7 +27,7 @@ Dependencies are managed with uv (`uv.lock`); run tools via `uv run` or `.venv/b
 
 Integration tests use `TEST_DATABASE_URL` (default `postgresql+asyncpg://localhost/catcash_test`; create it with `createdb catcash_test`). The session fixture drops and recreates the `public` schema and runs Alembic migrations, then each test truncates all tables.
 
-Config is via `.env` (pydantic-settings); see SPEC.md §5 for variables. Gemini model names are changed only through `.env`.
+Config is via `.env` (pydantic-settings); see SPEC.md §5 for variables. `DB_SCHEMA` puts all bot tables (and `alembic_version`) into one Postgres schema through the asyncpg `search_path`. ORM models stay schema-unqualified, so never hardcode `public`. The schema must already exist (SPEC.md §11). Gemini model names are changed only through `.env`.
 
 ## Architecture
 
