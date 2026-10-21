@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-CatCash is a Telegram bot for personal and family budgeting (Russian-language UI). **`SPEC.md` is the source of truth** (written in Russian). Implementation proceeds by the stages in SPEC.md §14 (MVP = stages 1–5); a stage is done only when its acceptance criteria are met and tests pass. Stages 1 (skeleton, schema, `/start` onboarding, family spaces), 2 (Gemini parsing, expense/income records, cards, edits, `llm_retry`) and 3 (FX rates, conversion, `/currency`, base-currency change in `/settings`) are implemented; check SPEC.md §15 for decisions already taken during implementation.
+CatCash is a Telegram bot for personal and family budgeting (Russian-language UI). **`SPEC.md` is the source of truth** (written in Russian). Implementation proceeds by the stages in SPEC.md §14 (MVP = stages 1–5); a stage is done only when its acceptance criteria are met and tests pass. Stages 1 (skeleton, schema, `/start` onboarding, family spaces), 2 (Gemini parsing, expense/income records, cards, edits, `llm_retry`) 3 (FX rates, conversion, `/currency`, base-currency change in `/settings`) and 4 (budget template, allocations, extra balance, alerts, `period_roll`, `/budget`) are implemented; check SPEC.md §15 for decisions already taken during implementation.
 
 Rules from SPEC.md §0 that govern all work:
 - Anything not described in SPEC.md is out of scope — do not add features. If a decision is unavoidable, pick the simplest option and record it with a date in SPEC.md §15 ("Журнал решений").

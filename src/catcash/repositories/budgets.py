@@ -1,10 +1,12 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from catcash.db.models import (
+    AlertEvent,
     AlertRule,
     BudgetAllocation,
     BudgetDefault,
@@ -141,3 +143,149 @@ async def count_live_allocations(session: AsyncSession, space_id: int) -> int:
         BudgetAllocation.space_id == space_id, BudgetAllocation.deleted_at.is_(None)
     )
     return (await session.execute(stmt)).scalar_one()
+
+
+async def list_defaults(session: AsyncSession, space_id: int) -> dict[int, Any]:
+    stmt = select(BudgetDefault.category_id, BudgetDefault.amount).where(
+        BudgetDefault.space_id == space_id
+    )
+    return {c: a for c, a in (await session.execute(stmt)).all()}
+
+
+async def replace_defaults(session: AsyncSession, space_id: int, amounts: dict[int, Any]) -> None:
+    await session.execute(delete(BudgetDefault).where(BudgetDefault.space_id == space_id))
+    if amounts:
+        await session.execute(
+            insert(BudgetDefault),
+            [{"space_id": space_id, "category_id": c, "amount": a} for c, a in amounts.items()],
+        )
+
+
+async def limits_by_category(
+    session: AsyncSession, space_id: int, period_id: int
+) -> dict[int, Any]:
+    stmt = (
+        select(BudgetLimit.category_id, BudgetLimit.amount)
+        .join(BudgetPeriod, BudgetPeriod.id == BudgetLimit.budget_period_id)
+        .where(BudgetPeriod.space_id == space_id, BudgetLimit.budget_period_id == period_id)
+    )
+    return {c: a for c, a in (await session.execute(stmt)).all()}
+
+
+async def allocated_by_category(
+    session: AsyncSession, space_id: int, period_id: int
+) -> dict[int, Any]:
+    stmt = (
+        select(BudgetAllocation.category_id, func.sum(BudgetAllocation.base_amount))
+        .where(
+            BudgetAllocation.space_id == space_id,
+            BudgetAllocation.budget_period_id == period_id,
+            BudgetAllocation.deleted_at.is_(None),
+        )
+        .group_by(BudgetAllocation.category_id)
+    )
+    return {c: a for c, a in (await session.execute(stmt)).all()}
+
+
+async def get_period(session: AsyncSession, space_id: int, period_id: int) -> BudgetPeriod | None:
+    stmt = select(BudgetPeriod).where(
+        BudgetPeriod.space_id == space_id, BudgetPeriod.id == period_id
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def close_period(
+    session: AsyncSession, space_id: int, period_id: int, leftover: Any, closed_at: datetime
+) -> None:
+    await session.execute(
+        update(BudgetPeriod)
+        .where(BudgetPeriod.space_id == space_id, BudgetPeriod.id == period_id)
+        .values(status="closed", leftover_snapshot=leftover, closed_at=closed_at)
+        .execution_options(synchronize_session="fetch")
+    )
+
+
+async def create_allocation(session: AsyncSession, **values: Any) -> BudgetAllocation:
+    allocation = BudgetAllocation(**values)
+    session.add(allocation)
+    await session.flush()
+    await session.refresh(allocation)
+    return allocation
+
+
+async def get_allocation(
+    session: AsyncSession, space_id: int, allocation_id: int
+) -> BudgetAllocation | None:
+    stmt = select(BudgetAllocation).where(
+        BudgetAllocation.space_id == space_id, BudgetAllocation.id == allocation_id
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def get_allocation_by_bot_message(
+    session: AsyncSession, space_id: int, chat_id: int, bot_message_id: int
+) -> BudgetAllocation | None:
+    stmt = select(BudgetAllocation).where(
+        BudgetAllocation.space_id == space_id,
+        BudgetAllocation.source_chat_id == chat_id,
+        BudgetAllocation.bot_message_id == bot_message_id,
+        BudgetAllocation.deleted_at.is_(None),
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def get_allocation_by_source(
+    session: AsyncSession, space_id: int, chat_id: int, message_id: int
+) -> BudgetAllocation | None:
+    stmt = select(BudgetAllocation).where(
+        BudgetAllocation.space_id == space_id,
+        BudgetAllocation.source_chat_id == chat_id,
+        BudgetAllocation.source_message_id == message_id,
+        BudgetAllocation.deleted_at.is_(None),
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def update_allocation(
+    session: AsyncSession, space_id: int, allocation_id: int, **values: Any
+) -> None:
+    await session.execute(
+        update(BudgetAllocation)
+        .where(BudgetAllocation.space_id == space_id, BudgetAllocation.id == allocation_id)
+        .values(**values)
+        .execution_options(synchronize_session="fetch")
+    )
+
+
+async def sent_alert_thresholds(
+    session: AsyncSession, space_id: int, period_id: int, category_id: int
+) -> set[int]:
+    stmt = (
+        select(AlertEvent.threshold_pct)
+        .join(BudgetPeriod, BudgetPeriod.id == AlertEvent.budget_period_id)
+        .where(
+            BudgetPeriod.space_id == space_id,
+            AlertEvent.budget_period_id == period_id,
+            AlertEvent.category_id == category_id,
+        )
+    )
+    return set((await session.execute(stmt)).scalars())
+
+
+async def record_alert_events(
+    session: AsyncSession, period_id: int, category_id: int, thresholds: list[int]
+) -> None:
+    """Вызывается после get_period(space_id, period_id) — период уже проверен на спейс."""
+    if not thresholds:
+        return
+    stmt = (
+        pg_insert(AlertEvent)
+        .values(
+            [
+                {"budget_period_id": period_id, "category_id": category_id, "threshold_pct": t}
+                for t in thresholds
+            ]
+        )
+        .on_conflict_do_nothing()
+    )
+    await session.execute(stmt)

@@ -97,3 +97,20 @@ async def count_live(session: AsyncSession, space_id: int) -> int:
         Transaction.space_id == space_id, Transaction.deleted_at.is_(None)
     )
     return (await session.execute(stmt)).scalar_one()
+
+
+async def spent_by_category(
+    session: AsyncSession, space_id: int, start: datetime, end: datetime
+) -> dict[int, Any]:
+    stmt = (
+        select(Transaction.category_id, func.sum(Transaction.base_amount))
+        .where(
+            Transaction.space_id == space_id,
+            Transaction.type == "EXPENSE",
+            Transaction.deleted_at.is_(None),
+            Transaction.spent_at >= start,
+            Transaction.spent_at < end,
+        )
+        .group_by(Transaction.category_id)
+    )
+    return {c: a for c, a in (await session.execute(stmt)).all()}

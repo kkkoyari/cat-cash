@@ -8,12 +8,13 @@ from aiogram.types import Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from catcash.bot import pipeline
-from catcash.db.models import Space, Transaction, User
+from catcash.db.models import BudgetAllocation, Space, Transaction, User
+from catcash.repositories import budgets as budgets_repo
 from catcash.repositories import transactions as transactions_repo
 
 
 class ReplyToCard(Filter):
-    """Сообщение — reply на карточку бота с живой записью; кладёт её в `tx`."""
+    """Сообщение — reply на карточку бота с живой записью или добавкой; кладёт её в `record`."""
 
     async def __call__(
         self, message: Message, session: AsyncSession, bot: Bot, space: Space | None = None
@@ -23,15 +24,19 @@ class ReplyToCard(Filter):
             return False
         if reply.from_user.id != bot.id:
             return False
-        tx = await transactions_repo.get_by_bot_message(
+        record: Transaction | BudgetAllocation | None = await transactions_repo.get_by_bot_message(
             session, space.id, message.chat.id, reply.message_id
         )
-        return {"tx": tx} if tx is not None else False
+        if record is None:
+            record = await budgets_repo.get_allocation_by_bot_message(
+                session, space.id, message.chat.id, reply.message_id
+            )
+        return {"record": record} if record is not None else False
 
 
 async def on_correction(
     message: Message,
-    tx: Transaction,
+    record: Transaction | BudgetAllocation,
     session: AsyncSession,
     user: User,
     space: Space,
@@ -44,7 +49,7 @@ async def on_correction(
         deps,
         space,
         user,
-        tx,
+        record,
         chat_id=message.chat.id,
         message_id=message.message_id,
         text=message.text or "",

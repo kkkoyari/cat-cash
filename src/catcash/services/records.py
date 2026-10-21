@@ -6,9 +6,10 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.db.models import Category, Space, Transaction
+from catcash.db.models import BudgetAllocation, Category, Space, Transaction
 from catcash.llm.parser import ParseContext
 from catcash.llm.schemas import ParsedMessage
+from catcash.repositories import budgets as budgets_repo
 from catcash.repositories import categories as categories_repo
 from catcash.repositories import spaces as spaces_repo
 from catcash.repositories import transactions as transactions_repo
@@ -215,4 +216,85 @@ def snapshot(tx: Transaction, catalog: Catalog, space: Space) -> dict[str, Any]:
         "category": category.name if category else None,
         "note": tx.note,
         "date": timeutil.local_date(tx.spent_at, space.timezone).isoformat(),
+    }
+
+
+# --- добавки из экстра-баланса «+2000 продукты» (SPEC 8.5) ---
+
+
+async def create_allocation(
+    session: AsyncSession,
+    space: Space,
+    catalog: Catalog,
+    parsed: ParsedMessage,
+    *,
+    author_id: int,
+    raw_text: str,
+    source_chat_id: int,
+    source_message_id: int,
+    inbound_message_id: int | None,
+    now: datetime,
+) -> BudgetAllocation:
+    """Добавка всегда в текущий открытый период, курс — на сегодня."""
+    period = await budgets.ensure_open_period(session, space, now)
+    category = catalog.by_name(parsed.category)
+    assert category is not None, "postprocess гарантирует категорию у allocate"
+    money = await _money_fields(
+        session, space, parsed, now, await default_currency(session, space, author_id)
+    )
+    money.pop("rate_date")
+    return await budgets_repo.create_allocation(
+        session,
+        space_id=space.id,
+        budget_period_id=period.id,
+        category_id=category.id,
+        user_id=author_id,
+        inbound_message_id=inbound_message_id,
+        raw_text=raw_text,
+        source_chat_id=source_chat_id,
+        source_message_id=source_message_id,
+        **money,
+    )
+
+
+async def update_allocation(
+    session: AsyncSession,
+    space: Space,
+    catalog: Catalog,
+    allocation: BudgetAllocation,
+    parsed: ParsedMessage,
+    *,
+    fallback_currency: str,
+    raw_text: str | None = None,
+) -> BudgetAllocation:
+    if parsed.intent != "allocate":
+        raise RecordTypeChangeError
+    category = catalog.by_name(parsed.category)
+    assert category is not None
+    money = await _money_fields(session, space, parsed, allocation.created_at, fallback_currency)
+    money.pop("rate_date")
+    values: dict[str, Any] = {"category_id": category.id, **money}
+    if raw_text is not None:
+        values["raw_text"] = raw_text
+    await budgets_repo.update_allocation(session, space.id, allocation.id, **values)
+    await session.refresh(allocation)
+    return allocation
+
+
+async def delete_allocation(
+    session: AsyncSession, space: Space, allocation: BudgetAllocation, now: datetime
+) -> None:
+    await budgets_repo.update_allocation(session, space.id, allocation.id, deleted_at=now)
+    await session.refresh(allocation)
+
+
+def allocation_snapshot(allocation: BudgetAllocation, catalog: Catalog) -> dict[str, Any]:
+    category = catalog.by_id(allocation.category_id)
+    return {
+        "intent": "allocate",
+        "amount": str(allocation.original_amount),
+        "currency": allocation.original_currency.strip(),
+        "category": category.name if category else None,
+        "note": None,
+        "date": None,
     }

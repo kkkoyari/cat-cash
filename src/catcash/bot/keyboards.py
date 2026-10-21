@@ -7,7 +7,7 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from catcash.bot import texts
-from catcash.bot.callback_data import OnboardingCb, SettingsCb, TxCb
+from catcash.bot.callback_data import AllocationCb, OnboardingCb, SettingsCb, TxCb
 from catcash.db.models import Category
 from catcash.services import timeutil
 
@@ -75,6 +75,7 @@ def transaction_categories(tx_id: int, categories: list[Category]) -> InlineKeyb
 def settings_menu() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text=texts.BTN_CURRENCY, callback_data=SettingsCb(action="cur"))
+    builder.button(text=texts.BTN_BUDGET, callback_data=SettingsCb(action="budget"))
     builder.button(text=texts.BTN_CLOSE, callback_data=SettingsCb(action="close"))
     builder.adjust(1)
     return builder.as_markup()
@@ -95,4 +96,12 @@ def confirm_recalc(code: str) -> InlineKeyboardMarkup:
     builder.button(text=texts.BTN_RECALC, callback_data=SettingsCb(action="confirm", value=code))
     builder.button(text=texts.BTN_CANCEL, callback_data=SettingsCb(action="menu"))
     builder.adjust(2)
+    return builder.as_markup()
+
+
+def allocation_card(allocation_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text=texts.BTN_DELETE, callback_data=AllocationCb(action="del", id=allocation_id)
+    )
     return builder.as_markup()

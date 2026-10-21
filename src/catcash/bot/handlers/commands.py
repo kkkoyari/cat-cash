@@ -1,13 +1,15 @@
+from datetime import UTC, datetime
+
 from aiogram import Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.bot import texts
+from catcash.bot import formatting, texts
 from catcash.bot.filters import CURRENCY_RE
 from catcash.db.models import Space, User
 from catcash.repositories import spaces as spaces_repo
-from catcash.services import currency
+from catcash.services import budgets, currency
 
 
 async def cmd_help(message: Message) -> None:
@@ -50,8 +52,26 @@ async def cmd_currency(
     await message.answer(texts.input_currency_set(code))
 
 
+async def cmd_budget(message: Message, session: AsyncSession, space: Space | None) -> None:
+    """Бюджет текущего периода (SPEC 8.9)."""
+    if space is None:
+        await message.answer(texts.NEED_START)
+        return
+    period = await budgets.ensure_open_period(session, space, datetime.now(UTC))
+    summary = await budgets.period_summary(session, space, period)
+    await message.answer(
+        formatting.budget_report(
+            summary,
+            tz=space.timezone,
+            base_currency=space.base_currency,
+            extra_balance=await budgets.extra_balance(session, space.id),
+        )
+    )
+
+
 def create_router() -> Router:
     router = Router(name="commands")
+    router.message.register(cmd_budget, Command("budget"))
     router.message.register(cmd_help, Command("help"))
     router.message.register(cmd_currency, Command("currency"))
     return router

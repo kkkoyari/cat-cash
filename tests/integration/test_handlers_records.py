@@ -122,8 +122,8 @@ async def test_income_card_shows_extra_balance(env):
          parser.MULTIPLE, "multiple"),
         ("50 лари хинкали", dict(intent="expense", amount=50, currency="GEL"),
          None, "unclear"),
-        ("+2000 еда", dict(intent="allocate", amount=2000, category="Продукты"),
-         texts.ALLOCATIONS_LATER, "allocation"),
+        ("сколько я потратил?", dict(intent="question", query={"metric": "sum"}),
+         texts.QUESTIONS_LATER, "question"),
     ],
 )  # fmt: skip
 async def test_no_record_outcomes(env, text, answer, reply, kind):

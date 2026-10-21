@@ -218,7 +218,7 @@ async def test_empty_space_changes_currency_immediately_via_text(env):
     await env.feed(env.upd.message(HUMAN, "/settings"))
     await env.feed(env.upd.callback(HUMAN, SettingsCb(action="other").pack()))
     assert env.sent[-1] == texts.ASK_CURRENCY_CODE
-    await env.feed(env.upd.message(HUMAN, "kzt"))
+    await env.feed(env.upd.message(HUMAN, "kzt", reply_to_bot=env.bot.session.last_message_id))
     assert env.sent[-1] == texts.base_currency_changed("KZT", 0)
     assert (await env.space(space.id)).base_currency == "KZT"
     assert env.llm.calls == []  # ввод кода не ушёл в разбор трат

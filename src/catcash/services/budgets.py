@@ -1,12 +1,16 @@
 """Периоды, лимиты, экстра-баланс (SPEC 6.1, 6.2)."""
 
+import re
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.db.models import BudgetPeriod, Space
+from catcash.db.models import BudgetPeriod, Category, Space
 from catcash.repositories import budgets as budgets_repo
+from catcash.repositories import categories as categories_repo
+from catcash.repositories import jobs as jobs_repo
 from catcash.repositories import transactions as transactions_repo
 from catcash.services import timeutil
 
@@ -72,3 +76,158 @@ async def extra_balance(session: AsyncSession, space_id: int) -> Decimal:
     income = await transactions_repo.sum_income(session, space_id)
     leftover, allocated = await budgets_repo.closed_leftover_and_allocations(session, space_id)
     return Decimal(income) + Decimal(leftover) - Decimal(allocated)
+
+
+@dataclass(frozen=True)
+class CategoryLine:
+    category: Category
+    limit: Decimal
+    allocated: Decimal
+    spent: Decimal
+
+    @property
+    def budget(self) -> Decimal:
+        return self.limit + self.allocated
+
+
+@dataclass(frozen=True)
+class PeriodSummary:
+    period: BudgetPeriod
+    lines: list[CategoryLine]  # категории с бюджетом > 0, по порядку справочника
+    unbudgeted: list[CategoryLine]  # без бюджета, но с расходами
+    spent_total: Decimal  # все расходы периода, включая категории без лимита
+
+    @property
+    def budget_total(self) -> Decimal:
+        return sum((line.budget for line in self.lines), Decimal(0))
+
+    @property
+    def leftover(self) -> Decimal:
+        return self.budget_total - self.spent_total
+
+
+def _dec(value: object) -> Decimal:
+    return Decimal(str(value)) if value is not None else Decimal(0)
+
+
+async def period_summary(
+    session: AsyncSession, space: Space, period: BudgetPeriod
+) -> PeriodSummary:
+    """Бюджет и расходы периода по категориям — формулы SPEC 6.1."""
+    limits = await budgets_repo.limits_by_category(session, space.id, period.id)
+    allocated = await budgets_repo.allocated_by_category(session, space.id, period.id)
+    spent = await transactions_repo.spent_by_category(
+        session, space.id, period.period_start, period.period_end
+    )
+    categories = await categories_repo.list_all(session, space.id)
+    lines, unbudgeted = [], []
+    for category in categories:
+        line = CategoryLine(
+            category,
+            _dec(limits.get(category.id)),
+            _dec(allocated.get(category.id)),
+            _dec(spent.get(category.id)),
+        )
+        if line.budget > 0:
+            lines.append(line)
+        elif line.spent > 0:
+            unbudgeted.append(line)
+    spent_total = sum((_dec(v) for v in spent.values()), Decimal(0))
+    return PeriodSummary(period, lines, unbudgeted, spent_total)
+
+
+async def category_status(
+    session: AsyncSession, space: Space, period: BudgetPeriod, category_id: int
+) -> tuple[Decimal, Decimal]:
+    """(cat_budget, cat_spent) категории в периоде."""
+    limits = await budgets_repo.limits_by_category(session, space.id, period.id)
+    allocated = await budgets_repo.allocated_by_category(session, space.id, period.id)
+    spent = await transactions_repo.spent_by_category(
+        session, space.id, period.period_start, period.period_end
+    )
+    budget = _dec(limits.get(category_id)) + _dec(allocated.get(category_id))
+    return budget, _dec(spent.get(category_id))
+
+
+# --- шаблон бюджета (/settings → Бюджет) ---
+
+TEMPLATE_LINE = re.compile(
+    r"^(?P<name>.*?[^\s:—–-])\s*[:—–-]?\s+(?P<amount>\d[\d  ]*(?:[.,]\d{1,2})?)$"
+)
+CLEAR_WORDS = {"очистить", "очисти", "удалить", "нет"}
+
+
+@dataclass(frozen=True)
+class TemplateParse:
+    amounts: dict[int, Decimal]  # category_id → сумма
+    errors: list[str]  # строки, которые не удалось разобрать
+    clear: bool = False
+
+
+def parse_template(text: str, categories: list[Category]) -> TemplateParse:
+    """«Продукты 40000» по строке на категорию; категории — без учёта регистра и эмодзи."""
+    if text.strip().lower() in CLEAR_WORDS:
+        return TemplateParse({}, [], clear=True)
+    by_name = {c.name.lower(): c for c in categories}
+    amounts: dict[int, Decimal] = {}
+    errors: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        match = TEMPLATE_LINE.match(line)
+        name = re.sub(r"^[^\w]+", "", match.group("name")).strip().lower() if match else ""
+        category = by_name.get(name)
+        if match is None or category is None:
+            errors.append(line)
+            continue
+        number = re.sub(r"[  ]", "", match.group("amount")).replace(",", ".")
+        amounts[category.id] = Decimal(number).quantize(Decimal("0.01"))
+    return TemplateParse(amounts, errors)
+
+
+async def replace_template(
+    session: AsyncSession, space: Space, amounts: dict[int, Decimal]
+) -> None:
+    """Новый шаблон действует со следующего периода: открытый период не трогаем (SPEC 6.2)."""
+    await budgets_repo.replace_defaults(session, space.id, amounts)
+
+
+async def template(session: AsyncSession, space: Space) -> list[tuple[Category, Decimal]]:
+    defaults = await budgets_repo.list_defaults(session, space.id)
+    categories = await categories_repo.list_all(session, space.id)
+    return [(c, _dec(defaults[c.id])) for c in categories if c.id in defaults]
+
+
+# --- закрытие месяца (period_roll) ---
+
+
+@dataclass(frozen=True)
+class RollResult:
+    closed: PeriodSummary
+    opened: BudgetPeriod
+    next_budget: Decimal
+    extra_balance: Decimal
+
+
+async def roll_period(session: AsyncSession, space: Space, now: datetime) -> RollResult | None:
+    """Закрывает истёкший открытый период и открывает текущий по шаблону (SPEC 10).
+
+    None — открытый период ещё идёт или уже закрыт другим запуском.
+    """
+    period = await budgets_repo.get_open_period(session, space.id)
+    if period is None or now < period.period_end:
+        return None
+    key = f"space:{space.id}:{period.period_start.isoformat()}"
+    if not await jobs_repo.claim(session, "period_close", key):
+        return None
+    summary = await period_summary(session, space, period)
+    await budgets_repo.close_period(session, space.id, period.id, summary.leftover, now)
+    opened = await ensure_open_period(session, space, now)
+    limits = await budgets_repo.limits_by_category(session, space.id, opened.id)
+    return RollResult(
+        closed=summary,
+        opened=opened,
+        next_budget=sum((_dec(v) for v in limits.values()), Decimal(0)),
+        extra_balance=await extra_balance(session, space.id),
+    )

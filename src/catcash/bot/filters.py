@@ -15,8 +15,11 @@ CURRENCY_RE = re.compile(r"^[A-Za-z]{3}$")
 class PendingInputFilter(Filter):
     """Бот ждёт текстовый ввод одного из этих видов (pending_inputs); кладёт его в `pending`."""
 
-    def __init__(self, *kinds: str) -> None:
+    def __init__(self, *kinds: str, reply_to_prompt: bool = False) -> None:
         self.kinds = kinds
+        # Ввод засчитывается только ответом на сообщение-приглашение (payload.prompt_message_id):
+        # остальные сообщения идут обычным путём и не портят настройки.
+        self.reply_to_prompt = reply_to_prompt
 
     async def __call__(
         self, message: Message, session: AsyncSession, user: User
@@ -26,4 +29,8 @@ class PendingInputFilter(Filter):
         )
         if pending is None or pending.kind not in self.kinds:
             return False
+        if self.reply_to_prompt:
+            reply = message.reply_to_message
+            if reply is None or reply.message_id != pending.payload.get("prompt_message_id"):
+                return False
         return {"pending": pending}

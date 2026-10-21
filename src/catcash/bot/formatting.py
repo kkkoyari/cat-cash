@@ -1,12 +1,21 @@
 """Карточки и форматирование сумм (SPEC 8.4)."""
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
-from catcash.db.models import Category, Transaction
+from catcash.db.models import BudgetAllocation, BudgetPeriod, Category, Transaction
+from catcash.services import timeutil
 
 NBSP = " "
 MONTHS_SHORT = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
+MONTHS_GENITIVE = (
+    "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+)  # fmt: skip
+MONTHS_ACCUSATIVE = (
+    "январь", "февраль", "март", "апрель", "май", "июнь",
+    "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь",
+)  # fmt: skip
 
 
 def amount(value: Decimal) -> str:
@@ -69,3 +78,157 @@ def transaction_card(
 
 def deleted_card(name: str) -> str:
     return f"🗑 Удалено — {name}"
+
+
+# --- периоды и бюджет (SPEC 8.5, 8.7, 8.9, 10) ---
+
+
+def period_month(period: BudgetPeriod, tz: str) -> int:
+    """Месяц, которому «принадлежит» период: тот, на который приходится его середина."""
+    middle = period.period_start + (period.period_end - period.period_start) / 2
+    return timeutil.local_date(middle, tz).month
+
+
+def period_range(period: BudgetPeriod, tz: str) -> str:
+    """«1–31 окт» или «25 сен – 24 окт»."""
+    first = timeutil.local_date(period.period_start, tz)
+    last = timeutil.local_date(period.period_end - timedelta(seconds=1), tz)
+    if first.month == last.month:
+        return f"{first.day}–{last.day} {MONTHS_SHORT[last.month - 1]}"
+    return (
+        f"{first.day} {MONTHS_SHORT[first.month - 1]} – {last.day} {MONTHS_SHORT[last.month - 1]}"
+    )
+
+
+def allocation_card(
+    allocation: BudgetAllocation,
+    *,
+    category: Category | None,
+    author: str,
+    base_currency: str,
+    month: int,
+    category_budget: Decimal,
+    extra_balance: Decimal,
+) -> str:
+    original = money(allocation.original_amount, allocation.original_currency.strip())
+    lines = [
+        f"➕ {original} → {category_label(category)} на {MONTHS_ACCUSATIVE[month - 1]} — {author}"
+    ]
+    if allocation.original_currency.strip() != base_currency:
+        lines.append(f"   ≈ {money(allocation.base_amount, base_currency)}")
+    lines.append(
+        f"   Бюджет категории: {money(category_budget, base_currency)} · "
+        f"Экстра-баланс: {money(extra_balance, base_currency)}"
+    )
+    if extra_balance < 0:
+        lines.append("⚠ Экстра-баланс ушёл в минус")
+    return "\n".join(lines)
+
+
+def allocation_deleted(name: str) -> str:
+    return f"🗑 Добавка отменена — {name}"
+
+
+def alert(
+    *,
+    category: Category,
+    threshold: int,
+    budget: Decimal,
+    spent: Decimal,
+    pct: int,
+    suggestion: Decimal,
+    extra_balance: Decimal,
+    base_currency: str,
+) -> str:
+    head = (
+        f"{category_label(category)}: потрачено {amount(spent)} из "
+        f"{money(budget, base_currency)} ({pct}%)."
+    )
+    head = f"🔴 Лимит превышен: {head}" if threshold >= 100 else f"⚠ {head}"
+    hint = (
+        f"Можно добавить из экстра-баланса: «+{amount(suggestion)} {category.name.lower()}». "
+        f"Экстра-баланс: {money(extra_balance, base_currency)}."
+    )
+    return f"{head}\n{hint}"
+
+
+def _pct(part: Decimal, whole: Decimal) -> int:
+    return int(part / whole * 100) if whole else 0
+
+
+def budget_report(summary, *, tz: str, base_currency: str, extra_balance: Decimal) -> str:
+    """/budget (SPEC 8.9). summary — services.budgets.PeriodSummary."""
+    month = period_month(summary.period, tz)
+    title = f"{MONTHS_GENITIVE[month - 1]} ({period_range(summary.period, tz)})"
+    total = summary.budget_total
+    lines: list[str] = []
+    if total > 0:
+        lines.append(f"Бюджет {title}: {money(total, base_currency)}")
+        for line in summary.lines:
+            mark = " ⚠" if line.spent >= line.budget else ""
+            lines.append(
+                f"{category_label(line.category)}: {amount(line.budget)} · "
+                f"{_pct(line.budget, total)}% · потрачено {amount(line.spent)} "
+                f"({_pct(line.spent, line.budget)}%){mark}"
+            )
+        if summary.unbudgeted:
+            items = ", ".join(
+                f"{category_label(line.category)} {amount(line.spent)}"
+                for line in summary.unbudgeted
+            )
+            lines.append(f"Без лимита: {items}")
+        lines.append(
+            f"Итого потрачено: {amount(summary.spent_total)} из {money(total, base_currency)}"
+        )
+    else:
+        lines.append(f"Бюджет {title} не задан.")
+        for line in summary.unbudgeted:
+            lines.append(f"{category_label(line.category)}: {amount(line.spent)}")
+        lines.append(f"Итого потрачено: {money(summary.spent_total, base_currency)}")
+    lines.append(f"Экстра-баланс: {money(extra_balance, base_currency)}")
+    if total <= 0:
+        lines.append("Задать бюджет по категориям — /settings → Бюджет.")
+    return "\n".join(lines)
+
+
+def month_summary(roll, *, tz: str, base_currency: str) -> str:
+    """Итог месяца в period_roll (SPEC 10). roll — services.budgets.RollResult."""
+    closed = roll.closed
+    month = MONTHS_GENITIVE[period_month(closed.period, tz) - 1]
+    next_month = MONTHS_GENITIVE[period_month(roll.opened, tz) - 1]
+    extra = money(roll.extra_balance, base_currency)
+    if closed.budget_total > 0:
+        lines = [
+            f"📊 Итог {month}: потрачено {amount(closed.spent_total)} из "
+            f"{money(closed.budget_total, base_currency)}."
+        ]
+        if closed.leftover >= 0:
+            lines.append(
+                f"Остаток {money(closed.leftover, base_currency)} ушёл в экстра-баланс → {extra}."
+            )
+        else:
+            lines.append(
+                f"Перерасход {money(-closed.leftover, base_currency)} списан с экстра-баланса "
+                f"→ {extra}."
+            )
+    else:
+        lines = [
+            f"📊 Итог {month}: потрачено {money(closed.spent_total, base_currency)}.",
+            f"Экстра-баланс: {extra}.",
+        ]
+    if roll.next_budget > 0:
+        lines.append(f"Бюджет {next_month}: {money(roll.next_budget, base_currency)} (по шаблону).")
+    else:
+        lines.append(f"Бюджет {next_month} не задан — /settings → Бюджет.")
+    return "\n".join(lines)
+
+
+def budget_template(items: list[tuple[Category, Decimal]], base_currency: str) -> str:
+    total = sum((value for _, value in items), Decimal(0))
+    if not items:
+        return "Шаблон бюджета пока пуст."
+    lines = ["Шаблон бюджета (действует со следующего месяца):"]
+    for category, value in items:
+        lines.append(f"{category_label(category)} {amount(value)} ({_pct(value, total)}%)")
+    lines.append(f"Итого: {money(total, base_currency)}")
+    return "\n".join(lines)

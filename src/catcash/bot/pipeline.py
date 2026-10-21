@@ -17,16 +17,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from catcash.bot import formatting, keyboards, texts
 from catcash.config import Settings
-from catcash.db.models import InboundMessage, Space, Transaction, User
+from catcash.db.models import BudgetAllocation, InboundMessage, Space, Transaction, User
 from catcash.llm import parser
 from catcash.llm.client import LLMClient, LLMError, LLMResponse
 from catcash.llm.schemas import ParsedMessage
+from catcash.repositories import budgets as budgets_repo
 from catcash.repositories import categories as categories_repo
 from catcash.repositories import inbound as inbound_repo
 from catcash.repositories import spaces as spaces_repo
 from catcash.repositories import transactions as transactions_repo
 from catcash.repositories import users as users_repo
-from catcash.services import budgets, currency, records, timeutil
+from catcash.services import alerts, budgets, currency, records, timeutil
 from catcash.services.records import Catalog
 
 log = logging.getLogger(__name__)
@@ -111,6 +112,42 @@ async def run_parse(
     return outcome, response, catalog
 
 
+@dataclass
+class Existing:
+    """Записи, уже созданные из этого исходного сообщения (повтор, правка, доразбор)."""
+
+    tx: Transaction | None
+    allocation: BudgetAllocation | None
+
+
+async def _existing(session: AsyncSession, space: Space, inbound: InboundMessage) -> Existing:
+    return Existing(
+        await transactions_repo.get_by_source(
+            session, space.id, inbound.chat_id, inbound.message_id
+        ),
+        await budgets_repo.get_allocation_by_source(
+            session, space.id, inbound.chat_id, inbound.message_id
+        ),
+    )
+
+
+async def _drop_tx(bot: Bot, session: AsyncSession, space: Space, tx: Transaction, user: User):
+    await records.soft_delete(session, space, tx, user.id, datetime.now(UTC))
+    await _mark_card_deleted(bot, tx, user.first_name)
+
+
+async def _drop_allocation(
+    bot: Bot, session: AsyncSession, space: Space, allocation: BudgetAllocation, user: User
+) -> None:
+    await records.delete_allocation(session, space, allocation, datetime.now(UTC))
+    await _edit_quietly(
+        bot, allocation.source_chat_id, allocation.bot_message_id,
+        formatting.allocation_deleted(user.first_name),
+    )  # fmt: skip
+    await notify_alert(bot, session, space, allocation.source_chat_id, allocation.category_id,
+                       datetime.now(UTC))  # fmt: skip
+
+
 async def deliver(
     bot: Bot,
     session: AsyncSession,
@@ -121,40 +158,38 @@ async def deliver(
 ) -> None:
     """Сохраняет запись или переспрашивает; обновляет inbound_messages."""
     outcome, response, catalog = result
-    now = datetime.now(UTC)
-    existing = await transactions_repo.get_by_source(
-        session, space.id, inbound.chat_id, inbound.message_id
-    )
+    existing = await _existing(session, space, inbound)
     fields: dict[str, Any] = {
         "model": response.model,
         "llm_response": _jsonable(response.data),
         "latency_ms": response.latency_ms,
     }
+    reply = _reply_to(inbound.message_id)
 
-    if outcome.kind == "record":
+    if outcome.kind in ("record", "allocation"):
         try:
-            await _save_record(
-                bot, session, space, inbound, author, outcome, catalog, existing, now
-            )
+            if outcome.kind == "record":
+                await _save_record(bot, session, space, inbound, author, outcome, catalog, existing)
+                fields.update(status="parsed", result_kind="transaction")
+            else:
+                await _save_allocation(
+                    bot, session, space, inbound, author, outcome, catalog, existing
+                )
+                fields.update(status="parsed", result_kind="allocation")
         except currency.UnsupportedCurrencyError as exc:
-            # курс пропал между проверкой и сохранением (или нет курса базовой валюты)
+            # нет курса базовой валюты или курс пропал между проверкой и сохранением
             await bot.send_message(
-                inbound.chat_id,
-                texts.unknown_currency(exc.currency),
-                reply_parameters=_reply_to(inbound.message_id),
+                inbound.chat_id, texts.unknown_currency(exc.currency), reply_parameters=reply
             )
             fields.update(status="unclear", result_kind="unclear")
-        else:
-            fields.update(status="parsed", result_kind="transaction")
     else:
-        if existing is not None:  # исходное сообщение отредактировали, и записи в нём больше нет
-            await records.soft_delete(session, space, existing, author.id, now)
-            await _mark_card_deleted(bot, existing, author.first_name)
-        replies = {"allocation": texts.ALLOCATIONS_LATER, "question": texts.QUESTIONS_LATER}
-        reply = outcome.reply or replies[outcome.kind]
-        await bot.send_message(
-            inbound.chat_id, reply, reply_parameters=_reply_to(inbound.message_id)
-        )
+        # исходное сообщение отредактировали, и записи в нём больше нет
+        if existing.tx is not None:
+            await _drop_tx(bot, session, space, existing.tx, author)
+        if existing.allocation is not None:
+            await _drop_allocation(bot, session, space, existing.allocation, author)
+        text = outcome.reply or texts.QUESTIONS_LATER
+        await bot.send_message(inbound.chat_id, text, reply_parameters=reply)
         if outcome.kind in ("unclear", "multiple"):
             fields.update(status="unclear", result_kind=outcome.kind)
         else:
@@ -180,34 +215,151 @@ async def _save_record(
     author: User,
     outcome: parser.Outcome,
     catalog: Catalog,
-    existing: Transaction | None,
-    now: datetime,
+    existing: Existing,
 ) -> None:
-    """Создаёт запись или обновляет ту, что уже есть для этого исходного сообщения."""
-    if existing is not None and existing.type == records.TX_TYPES[outcome.parsed.intent]:
+    """Создаёт расход/доход или обновляет тот, что уже есть для этого исходного сообщения."""
+    now = datetime.now(UTC)
+    if existing.allocation is not None:
+        await _drop_allocation(bot, session, space, existing.allocation, author)
+    old = existing.tx
+    if old is not None and old.type == records.TX_TYPES[outcome.parsed.intent]:
         tx = await records.update_transaction(
-            session, space, catalog, existing, outcome.parsed,
+            session, space, catalog, old, outcome.parsed,
             editor_id=author.id, now=now, raw_text=inbound.text,
             fallback_currency=await records.default_currency(session, space, author.id),
         )  # fmt: skip
         await refresh_card(bot, session, space, tx)
+    else:
+        tx = await records.create_transaction(
+            session, space, catalog, outcome.parsed,
+            author_id=author.id, raw_text=inbound.text,
+            message_sent_at=inbound.message_sent_at, source_chat_id=inbound.chat_id,
+            source_message_id=inbound.message_id, inbound_message_id=inbound.id, now=now,
+        )  # fmt: skip
+        if old is not None:  # тип записи сменился: старую удаляем, новую создаём
+            await _drop_tx(bot, session, space, old, author)
+        card = await bot.send_message(
+            inbound.chat_id,
+            await render_card(session, space, tx),
+            reply_parameters=_reply_to(inbound.message_id),
+            reply_markup=keyboards.transaction_card(tx.id),
+        )
+        await transactions_repo.update_fields(
+            session, space.id, tx.id, bot_message_id=card.message_id
+        )
+    if tx.category_id is not None:
+        await notify_alert(bot, session, space, inbound.chat_id, tx.category_id, tx.spent_at)
+
+
+async def _save_allocation(
+    bot: Bot,
+    session: AsyncSession,
+    space: Space,
+    inbound: InboundMessage,
+    author: User,
+    outcome: parser.Outcome,
+    catalog: Catalog,
+    existing: Existing,
+) -> None:
+    """«+2000 продукты»: добавка в текущий период из экстра-баланса (SPEC 8.5)."""
+    if existing.tx is not None:
+        await _drop_tx(bot, session, space, existing.tx, author)
+    if existing.allocation is not None:
+        allocation = await records.update_allocation(
+            session, space, catalog, existing.allocation, outcome.parsed,
+            raw_text=inbound.text,
+            fallback_currency=await records.default_currency(session, space, author.id),
+        )  # fmt: skip
+        await refresh_allocation_card(bot, session, space, allocation)
         return
-    tx = await records.create_transaction(
+    allocation = await records.create_allocation(
         session, space, catalog, outcome.parsed,
-        author_id=author.id, raw_text=inbound.text,
-        message_sent_at=inbound.message_sent_at, source_chat_id=inbound.chat_id,
-        source_message_id=inbound.message_id, inbound_message_id=inbound.id, now=now,
+        author_id=author.id, raw_text=inbound.text, source_chat_id=inbound.chat_id,
+        source_message_id=inbound.message_id, inbound_message_id=inbound.id,
+        now=datetime.now(UTC),
     )  # fmt: skip
-    if existing is not None:  # тип записи сменился: старую удаляем, новую создаём
-        await records.soft_delete(session, space, existing, author.id, now)
-        await _mark_card_deleted(bot, existing, author.first_name)
     card = await bot.send_message(
         inbound.chat_id,
-        await render_card(session, space, tx),
+        await render_allocation_card(session, space, allocation),
         reply_parameters=_reply_to(inbound.message_id),
-        reply_markup=keyboards.transaction_card(tx.id),
+        reply_markup=keyboards.allocation_card(allocation.id),
     )
-    await transactions_repo.update_fields(session, space.id, tx.id, bot_message_id=card.message_id)
+    await budgets_repo.update_allocation(
+        session, space.id, allocation.id, bot_message_id=card.message_id
+    )
+
+
+async def render_allocation_card(
+    session: AsyncSession, space: Space, allocation: BudgetAllocation
+) -> str:
+    author = await users_repo.get(session, allocation.user_id)
+    category = await categories_repo.get(session, space.id, allocation.category_id)
+    period = await budgets_repo.get_period(session, space.id, allocation.budget_period_id)
+    assert period is not None
+    category_budget, _ = await budgets.category_status(
+        session, space, period, allocation.category_id
+    )
+    return formatting.allocation_card(
+        allocation,
+        category=category,
+        author=author.first_name if author else "?",
+        base_currency=space.base_currency,
+        month=formatting.period_month(period, space.timezone),
+        category_budget=category_budget,
+        extra_balance=await budgets.extra_balance(session, space.id),
+    )
+
+
+async def refresh_allocation_card(
+    bot: Bot, session: AsyncSession, space: Space, allocation: BudgetAllocation
+) -> None:
+    await _edit_quietly(
+        bot,
+        allocation.source_chat_id,
+        allocation.bot_message_id,
+        await render_allocation_card(session, space, allocation),
+        keyboards.allocation_card(allocation.id),
+    )
+
+
+async def _edit_quietly(
+    bot: Bot, chat_id: int | None, message_id: int | None, text: str, markup: Any = None
+) -> None:
+    if chat_id is None or message_id is None:
+        return
+    try:
+        await bot.edit_message_text(
+            text=text, chat_id=chat_id, message_id=message_id, reply_markup=markup
+        )
+    except TelegramAPIError as exc:  # «message is not modified», карточку удалили и т.п.
+        log.info("card not edited", extra={"message_id": message_id, "error": type(exc).__name__})
+
+
+async def notify_alert(
+    bot: Bot,
+    session: AsyncSession,
+    space: Space,
+    chat_id: int | None,
+    category_id: int,
+    moment: datetime,
+) -> None:
+    """Алерт 80/100 % по категории (SPEC 8.7) — в чат спейса, один раз за период."""
+    alert = await alerts.check(session, space, category_id, moment)
+    if alert is None or chat_id is None:
+        return
+    await bot.send_message(
+        chat_id,
+        formatting.alert(
+            category=alert.category,
+            threshold=alert.threshold,
+            budget=alert.budget,
+            spent=alert.spent,
+            pct=alert.pct,
+            suggestion=alert.suggestion,
+            extra_balance=alert.extra_balance,
+            base_currency=space.base_currency,
+        ),
+    )
 
 
 async def process_inbound(
@@ -297,7 +449,7 @@ async def handle_correction(
     deps: Deps,
     space: Space,
     editor: User,
-    tx: Transaction,
+    record: Transaction | BudgetAllocation,
     *,
     chat_id: int,
     message_id: int,
@@ -308,9 +460,15 @@ async def handle_correction(
     catalog = await records.load_catalog(session, space)
     ctx = await records.parse_context(session, space, catalog, now)
     reply = _reply_to(message_id)
+    is_allocation = isinstance(record, BudgetAllocation)
+    snapshot = (
+        records.allocation_snapshot(record, catalog)
+        if isinstance(record, BudgetAllocation)
+        else records.snapshot(record, catalog, space)
+    )
     try:
         outcome, _ = await parser.parse_correction(
-            deps.llm, deps.settings.gemini_model, ctx, records.snapshot(tx, catalog, space), text
+            deps.llm, deps.settings.gemini_model, ctx, snapshot, text
         )
     except LLMError:
         await bot.send_message(chat_id, texts.CORRECTION_FAILED, reply_parameters=reply)
@@ -318,14 +476,20 @@ async def handle_correction(
     if outcome.kind in ("unclear", "multiple"):
         await bot.send_message(chat_id, outcome.reply or texts.UNCLEAR, reply_parameters=reply)
         return
-    if outcome.kind != "record":
+    if outcome.kind != ("allocation" if is_allocation else "record"):
         await bot.send_message(chat_id, texts.TYPE_CHANGE, reply_parameters=reply)
         return
     try:
-        tx = await records.update_transaction(
-            session, space, catalog, tx, outcome.parsed,
-            editor_id=editor.id, now=now, fallback_currency=tx.original_currency,
-        )  # fmt: skip
+        if isinstance(record, BudgetAllocation):
+            allocation = await records.update_allocation(
+                session, space, catalog, record, outcome.parsed,
+                fallback_currency=record.original_currency.strip(),
+            )  # fmt: skip
+        else:
+            tx = await records.update_transaction(
+                session, space, catalog, record, outcome.parsed,
+                editor_id=editor.id, now=now, fallback_currency=record.original_currency,
+            )  # fmt: skip
     except records.RecordTypeChangeError:
         await bot.send_message(chat_id, texts.TYPE_CHANGE, reply_parameters=reply)
         return
@@ -334,7 +498,12 @@ async def handle_correction(
             chat_id, texts.unknown_currency(exc.currency), reply_parameters=reply
         )
         return
+    if isinstance(record, BudgetAllocation):
+        await refresh_allocation_card(bot, session, space, allocation)
+        return
     await refresh_card(bot, session, space, tx)
+    if tx.category_id is not None:
+        await notify_alert(bot, session, space, chat_id, tx.category_id, tx.spent_at)
 
 
 async def retry_inbound(

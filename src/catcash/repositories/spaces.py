@@ -132,3 +132,9 @@ async def set_input_currency(
         .where(SpaceMember.space_id == space_id, SpaceMember.user_id == user_id)
         .values(input_currency=code)
     )
+
+
+async def list_active(session: AsyncSession) -> list[Space]:
+    """Задачи планировщика: все активные спейсы; дальше работа идёт с каждым по его space_id."""
+    stmt = select(Space).where(Space.status == "active").order_by(Space.id)
+    return list((await session.execute(stmt)).scalars())

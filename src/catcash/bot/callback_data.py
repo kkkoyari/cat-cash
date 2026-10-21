@@ -21,3 +21,10 @@ class SettingsCb(CallbackData, prefix="st"):
 
     action: str
     value: str = ""
+
+
+class AllocationCb(CallbackData, prefix="al"):
+    """action: del — кнопка карточки добавки (SPEC 8.6)."""
+
+    action: str
+    id: int

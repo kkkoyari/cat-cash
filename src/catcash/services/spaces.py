@@ -159,3 +159,11 @@ async def set_timezone(
     await spaces_repo.update_space(session, space.id, timezone=timezone)
     space.timezone = timezone
     await budgets.realign_open_period(session, space, now)
+
+
+async def chat_id_of(session: AsyncSession, space: Space) -> int | None:
+    """Чат спейса: группа семьи или личка владельца."""
+    if space.telegram_chat_id is not None:
+        return space.telegram_chat_id
+    owner = await users_repo.get(session, space.owner_user_id)
+    return owner.telegram_user_id if owner else None

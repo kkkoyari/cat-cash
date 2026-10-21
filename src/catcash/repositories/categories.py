@@ -35,3 +35,13 @@ async def list_active(session: AsyncSession, space_id: int) -> list[Category]:
 async def get(session: AsyncSession, space_id: int, category_id: int) -> Category | None:
     stmt = select(Category).where(Category.space_id == space_id, Category.id == category_id)
     return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def list_all(session: AsyncSession, space_id: int) -> list[Category]:
+    """Включая архивные: у старых записей и лимитов категория могла уйти в архив."""
+    stmt = (
+        select(Category)
+        .where(Category.space_id == space_id)
+        .order_by(Category.sort_order, Category.id)
+    )
+    return list((await session.execute(stmt)).scalars())

@@ -8,8 +8,9 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from catcash.bot import formatting, keyboards, pipeline, texts
-from catcash.bot.callback_data import TxCb
+from catcash.bot.callback_data import AllocationCb, TxCb
 from catcash.db.models import Space, User
+from catcash.repositories import budgets as budgets_repo
 from catcash.repositories import categories as categories_repo
 from catcash.repositories import transactions as transactions_repo
 from catcash.services import context, records
@@ -57,6 +58,10 @@ async def on_tx(
                     session, space, tx, callback_data.category_id, user.id
                 ):
                     await pipeline.refresh_card(bot, session, space, tx)
+                    await pipeline.notify_alert(
+                        bot, session, space, tx.source_chat_id, callback_data.category_id,
+                        tx.spent_at,
+                    )  # fmt: skip
             case "cancel":
                 if message:
                     await message.edit_reply_markup(reply_markup=keyboards.transaction_card(tx.id))
@@ -69,7 +74,48 @@ async def on_tx(
     await query.answer()
 
 
+async def on_allocation(
+    query: CallbackQuery,
+    callback_data: AllocationCb,
+    session: AsyncSession,
+    user: User,
+    space: Space | None,
+    bot: Bot,
+) -> None:
+    allocation = (
+        await budgets_repo.get_allocation(session, space.id, callback_data.id)
+        if space is not None
+        else None
+    )
+    if space is None or allocation is None:
+        await query.answer(texts.NOT_YOUR_BUDGET, show_alert=True)
+        return
+    try:
+        await context.require_member(session, user.id, space.id)
+    except context.NotAMemberError:
+        await query.answer(texts.NOT_YOUR_BUDGET, show_alert=True)
+        return
+    if allocation.deleted_at is not None:
+        await query.answer(texts.ALREADY_DELETED)
+        return
+    if callback_data.action == "del":
+        await records.delete_allocation(session, space, allocation, datetime.now(UTC))
+        message = query.message if isinstance(query.message, Message) else None
+        if message:
+            try:
+                await message.edit_text(formatting.allocation_deleted(user.first_name))
+            except TelegramAPIError:
+                pass
+        # бюджет категории уменьшился — мог перейти порог (SPEC 8.7)
+        await pipeline.notify_alert(
+            bot, session, space, allocation.source_chat_id, allocation.category_id,
+            datetime.now(UTC),
+        )  # fmt: skip
+    await query.answer()
+
+
 def create_router() -> Router:
     router = Router(name="callbacks")
     router.callback_query.register(on_tx, TxCb.filter())
+    router.callback_query.register(on_allocation, AllocationCb.filter())
     return router

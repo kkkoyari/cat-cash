@@ -26,6 +26,13 @@ def create_scheduler(
         id="llm_retry",
         kwargs={"bot": bot, "sessionmaker": sessionmaker, "deps": deps},
     )
+    scheduler.add_job(
+        jobs.period_roll,
+        "cron",
+        minute=5,
+        id="period_roll",
+        kwargs={"bot": bot, "sessionmaker": sessionmaker},
+    )
     fx_kwargs = {"sessionmaker": sessionmaker, "provider": rate_provider}
     scheduler.add_job(jobs.fx_refresh, "cron", hour=0, minute=15, id="fx_refresh", kwargs=fx_kwargs)
     # При старте — если курсов за сегодня (UTC) ещё нет.
