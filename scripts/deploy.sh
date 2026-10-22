@@ -45,7 +45,9 @@ new=$(git rev-parse --short HEAD)
 echo "== сборка $new"
 docker compose build
 docker tag catcash-bot:latest "catcash-bot:$new"
-docker compose up -d
+# Всегда пересоздаём контейнер: пересборка того же кода даёт новый ID образа (containerd),
+# и без --force-recreate compose оставил бы работать старый образ.
+docker compose up -d --force-recreate
 
 echo "== проверка"
 sleep 20
