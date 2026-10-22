@@ -48,6 +48,8 @@ def upgrade() -> None:
                 "ON CONFLICT DO NOTHING"
             ).bindparams(name=name, emoji=emoji, sort_order=100 + index, is_default=is_default)
         )
+    # сначала снимаем старое правило «категория только у расхода», иначе доходу её не присвоить
+    op.drop_constraint(op.f("ck_transactions_category_by_type"), "transactions", type_="check")
     # старые доходы — в «Прочие доходы» своего спейса
     op.execute(
         """
@@ -57,7 +59,6 @@ def upgrade() -> None:
           AND c.space_id = t.space_id AND c.kind = 'income' AND c.is_default
         """
     )
-    op.drop_constraint(op.f("ck_transactions_category_by_type"), "transactions", type_="check")
     op.alter_column("transactions", "category_id", existing_type=sa.BigInteger(), nullable=False)
 
 
