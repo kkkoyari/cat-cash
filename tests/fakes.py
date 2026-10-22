@@ -7,12 +7,13 @@ from typing import Any
 
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import EditMessageText, SendMessage, TelegramMethod
+from aiogram.methods import EditMessageText, GetFile, SendMessage, TelegramMethod
 from aiogram.types import (
     CallbackQuery,
     Chat,
     ChatMemberAdministrator,
     ChatMemberUpdated,
+    File,
     Message,
     Update,
     User,
@@ -27,6 +28,7 @@ class FakeSession(BaseSession):
         self.requests: list[TelegramMethod[Any]] = []
         self._ids = itertools.count(1000)
         self.last_message_id = 0
+        self.files: dict[str, bytes] = {}  # file_id → содержимое (голосовые)
 
     async def make_request(self, bot: Bot, method: TelegramMethod[Any], timeout: int | None = None):  # noqa: ASYNC109
         self.requests.append(method)
@@ -41,10 +43,16 @@ class FakeSession(BaseSession):
                 from_user=BOT_USER,
                 text=method.text,
             )
+        if isinstance(method, GetFile):
+            return File(
+                file_id=method.file_id, file_unique_id=method.file_id, file_path=method.file_id
+            )
         return True
 
-    async def stream_content(self, *args: Any, **kwargs: Any) -> AsyncGenerator[bytes, None]:
-        yield b""
+    async def stream_content(
+        self, url: str, *args: Any, **kwargs: Any
+    ) -> AsyncGenerator[bytes, None]:
+        yield self.files[url.rsplit("/", 1)[-1]]
 
     async def close(self) -> None:
         pass
@@ -158,6 +166,7 @@ class FakeLLM:
 
     def __init__(self) -> None:
         self.responses: dict[str, dict[str, Any]] = {}
+        self.splits: dict[str, list[dict[str, Any]]] = {}
         self.failing = False
         self.calls: list[dict[str, Any]] = []
 
@@ -168,13 +177,23 @@ class FakeLLM:
         }  # fmt: skip
         self.responses[text] = base | data
 
-    async def generate_json(self, *, model, system, user_text, schema, validate):
+    def answer_split(self, text: str, *records: dict[str, Any]) -> None:
+        """Ответ агента-делителя на сообщение text; заодно первый вызов скажет «несколько»."""
+        self.answer(text, intent="expense", multiple_records=True)
+        base = {"amount": None, "currency": None, "category": None, "note": None, "date": None}
+        self.splits[text] = [base | record for record in records]
+
+    async def generate_json(self, *, model, system, user_text, schema, validate, audio=None):
         from catcash.llm.client import LLMError, LLMResponse
 
+        if audio is not None:  # голосовое: ответ ищем по «содержимому» аудио
+            user_text = "voice:" + audio.data.decode()
         self.calls.append({"model": model, "system": system, "text": user_text, "schema": schema})
-        if self.failing or user_text not in self.responses:
+        is_split = "records" in schema["properties"]
+        known = self.splits if is_split else self.responses
+        if self.failing or user_text not in known:
             raise LLMError("fake failure")
-        data = self.responses[user_text]
+        data = {"records": self.splits[user_text]} if is_split else self.responses[user_text]
         return LLMResponse(value=validate(data), data=data, model=model, latency_ms=7)
 
 

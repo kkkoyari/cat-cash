@@ -234,16 +234,20 @@ async def get_allocation_by_bot_message(
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
-async def get_allocation_by_source(
+async def list_allocations_by_source(
     session: AsyncSession, space_id: int, chat_id: int, message_id: int
-) -> BudgetAllocation | None:
-    stmt = select(BudgetAllocation).where(
-        BudgetAllocation.space_id == space_id,
-        BudgetAllocation.source_chat_id == chat_id,
-        BudgetAllocation.source_message_id == message_id,
-        BudgetAllocation.deleted_at.is_(None),
+) -> list[BudgetAllocation]:
+    stmt = (
+        select(BudgetAllocation)
+        .where(
+            BudgetAllocation.space_id == space_id,
+            BudgetAllocation.source_chat_id == chat_id,
+            BudgetAllocation.source_message_id == message_id,
+            BudgetAllocation.deleted_at.is_(None),
+        )
+        .order_by(BudgetAllocation.id)
     )
-    return (await session.execute(stmt)).scalar_one_or_none()
+    return list((await session.execute(stmt)).scalars())
 
 
 async def update_allocation(

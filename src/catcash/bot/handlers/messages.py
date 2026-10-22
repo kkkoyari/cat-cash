@@ -31,7 +31,32 @@ async def on_text(
     )
 
 
+async def on_voice(
+    message: Message,
+    session: AsyncSession,
+    user: User,
+    space: Space | None,
+    bot: Bot,
+    deps: pipeline.Deps,
+) -> None:
+    if space is None or message.voice is None:
+        return
+    await pipeline.handle_voice(
+        bot,
+        session,
+        deps,
+        space,
+        user,
+        chat_id=message.chat.id,
+        message_id=message.message_id,
+        file_id=message.voice.file_id,
+        duration=message.voice.duration,
+        sent_at=message.date,
+    )
+
+
 def create_router() -> Router:
     router = Router(name="messages")
     router.message.register(on_text, F.text, ~F.text.startswith("/"))
+    router.message.register(on_voice, F.voice)
     return router

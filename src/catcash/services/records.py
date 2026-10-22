@@ -30,16 +30,18 @@ class Catalog:
     categories: list[Category]
     members: list[str]
 
-    @property
-    def names(self) -> list[str]:
-        return [c.name for c in self.categories]
+    def of_kind(self, kind: str) -> list[Category]:
+        return [c for c in self.categories if c.kind == kind]
 
-    @property
-    def default(self) -> Category:
-        return next(c for c in self.categories if c.is_default)
+    def names(self, kind: str = "expense") -> list[str]:
+        return [c.name for c in self.of_kind(kind)]
 
-    def by_name(self, name: str | None) -> Category | None:
-        return next((c for c in self.categories if c.name == name), None)
+    def default(self, kind: str = "expense") -> Category:
+        """«Другое» среди расходных, «Прочие доходы» среди доходных."""
+        return next(c for c in self.of_kind(kind) if c.is_default)
+
+    def by_name(self, name: str | None, kind: str | None = None) -> Category | None:
+        return next((c for c in self.categories if c.name == name and kind in (None, c.kind)), None)
 
     def by_id(self, category_id: int | None) -> Category | None:
         return next((c for c in self.categories if c.id == category_id), None)
@@ -58,8 +60,10 @@ async def parse_context(
         today=timeutil.local_date(moment, space.timezone),
         timezone=space.timezone,
         base_currency=space.base_currency,
-        categories=catalog.names,
-        default_category=catalog.default.name,
+        categories=catalog.names("expense"),
+        default_category=catalog.default("expense").name,
+        income_categories=catalog.names("income"),
+        default_income_category=catalog.default("income").name,
         members=catalog.members if space.type == "family" else [],
         supported_currencies=await currency.supported_currencies(session),
     )
@@ -107,10 +111,10 @@ async def _money_fields(
     }
 
 
-def _category_id(parsed: ParsedMessage, catalog: Catalog) -> int | None:
-    if parsed.intent != "expense":
-        return None
-    category = catalog.by_name(parsed.category) or catalog.default
+def _category_id(parsed: ParsedMessage, catalog: Catalog) -> int:
+    """Категория по kind записи; неизвестная — категория по умолчанию этого kind."""
+    kind = "income" if parsed.intent == "income" else "expense"
+    category = catalog.by_name(parsed.category, kind) or catalog.default(kind)
     return category.id
 
 
@@ -188,7 +192,8 @@ async def set_category(
     session: AsyncSession, space: Space, tx: Transaction, category_id: int, editor_id: int
 ) -> bool:
     category = await categories_repo.get(session, space.id, category_id)
-    if tx.type != "EXPENSE" or category is None or category.is_archived:
+    kind = "income" if tx.type == "INCOME" else "expense"
+    if category is None or category.is_archived or category.kind != kind:
         return False
     await transactions_repo.update_fields(
         session, space.id, tx.id, category_id=category.id, updated_by_user_id=editor_id
@@ -237,7 +242,7 @@ async def create_allocation(
 ) -> BudgetAllocation:
     """Добавка всегда в текущий открытый период, курс — на сегодня."""
     period = await budgets.ensure_open_period(session, space, now)
-    category = catalog.by_name(parsed.category)
+    category = catalog.by_name(parsed.category, "expense")
     assert category is not None, "postprocess гарантирует категорию у allocate"
     money = await _money_fields(
         session, space, parsed, now, await default_currency(session, space, author_id)
@@ -269,7 +274,7 @@ async def update_allocation(
 ) -> BudgetAllocation:
     if parsed.intent != "allocate":
         raise RecordTypeChangeError
-    category = catalog.by_name(parsed.category)
+    category = catalog.by_name(parsed.category, "expense")
     assert category is not None
     money = await _money_fields(session, space, parsed, allocation.created_at, fallback_currency)
     money.pop("rate_date")

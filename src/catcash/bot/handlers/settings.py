@@ -43,8 +43,17 @@ async def _menu_text(session: AsyncSession, space: Space) -> str:
 
 async def _categories_text(session: AsyncSession, space: Space) -> str:
     categories = await categories_repo.list_all(session, space.id)
-    active = [f"{c.emoji} {c.name}".strip() for c in categories if not c.is_archived]
-    return texts.categories_list(active, sum(c.is_archived for c in categories))
+
+    def labels(kind: str) -> list[str]:
+        return [
+            f"{c.emoji} {c.name}".strip()
+            for c in categories
+            if c.kind == kind and not c.is_archived
+        ]
+
+    return texts.categories_list(
+        labels("expense"), labels("income"), sum(c.is_archived for c in categories)
+    )
 
 
 async def _currency_choice(session: AsyncSession, space: Space, code: str) -> tuple[str, object]:
@@ -171,10 +180,11 @@ async def on_settings(
             markup = keyboards.settings_menu()
         case "cats":
             text, markup = await _categories_text(session, space), keyboards.settings_categories()
-        case "cat_add":
+        case "cat_add" | "cat_add_income":
+            kind = "income" if callback_data.action == "cat_add_income" else "expense"
             await _ask(
                 bot, session, user, space, message.chat.id, PENDING_CATEGORY_ADD,
-                texts.ASK_CATEGORY_NAME, "🐱 Кот",
+                texts.ASK_CATEGORY_NAME, "🐱 Кот", payload={"kind": kind},
             )  # fmt: skip
             return
         case "cat_ren" | "cat_arch":
@@ -258,7 +268,7 @@ async def on_budget_template(
     """Шаблон бюджета текстом: заменяет budget_defaults, действует со следующего периода."""
     if space is None or pending.space_id != space.id:
         return
-    categories = await categories_repo.list_active(session, space.id)
+    categories = await categories_repo.list_active(session, space.id, "expense")
     parsed = budgets.parse_template(message.text or "", categories)
     if parsed.clear:
         await pending_inputs.remove(session, user.id, message.chat.id)
@@ -295,7 +305,8 @@ async def on_text_setting(
     try:
         match pending.kind:
             case "category_add":
-                category = await spaces.add_category(session, space, text)
+                kind = pending.payload.get("kind", "expense")
+                category = await spaces.add_category(session, space, text, kind)
                 answer = texts.category_added(f"{category.emoji} {category.name}".strip())
             case "category_rename":
                 category = await spaces.rename_category(

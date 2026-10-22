@@ -44,11 +44,9 @@ async def on_tx(
 
     try:
         match callback_data.action:
-            case "edit" if tx.type == "INCOME":
-                await query.answer(texts.INCOME_EDIT_HINT, show_alert=True)
-                return
             case "edit":
-                categories = await categories_repo.list_active(session, space.id)
+                kind = "income" if tx.type == "INCOME" else "expense"
+                categories = await categories_repo.list_active(session, space.id, kind)
                 if message:
                     await message.edit_reply_markup(
                         reply_markup=keyboards.transaction_categories(tx.id, categories)
@@ -58,10 +56,11 @@ async def on_tx(
                     session, space, tx, callback_data.category_id, user.id
                 ):
                     await pipeline.refresh_card(bot, session, space, tx)
-                    await pipeline.notify_alert(
-                        bot, session, space, tx.source_chat_id, callback_data.category_id,
-                        tx.spent_at,
-                    )  # fmt: skip
+                    if tx.type == "EXPENSE":
+                        await pipeline.notify_alert(
+                            bot, session, space, tx.source_chat_id, callback_data.category_id,
+                            tx.spent_at,
+                        )  # fmt: skip
             case "cancel":
                 if message:
                     await message.edit_reply_markup(reply_markup=keyboards.transaction_card(tx.id))

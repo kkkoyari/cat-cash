@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 from aiogram.methods import AnswerCallbackQuery, DeleteMessage, EditMessageReplyMarkup, SendMessage
-from aiogram.types import Chat, User
+from aiogram.types import Chat, User, Voice
 from sqlalchemy import func, select
 
 from catcash.bot import texts
@@ -105,10 +105,11 @@ async def test_redelivery_does_not_duplicate(env):
 
 async def test_income_card_shows_extra_balance(env):
     await env.onboard(HUMAN)
-    env.llm.answer("+50000 зарплата", intent="income", amount=50000, note="зарплата")
+    env.llm.answer("+50000 зарплата", intent="income", amount=50000, category="Зарплата",
+                   note="зарплата")  # fmt: skip
     await env.feed(env.upd.message(HUMAN, "+50000 зарплата"))
     assert env.sent[-1].splitlines() == [
-        f"💰 Доход 50{NBSP}000 RUB · «зарплата» — Герман",
+        f"💰 Доход 50{NBSP}000 RUB · 💼 Зарплата · «зарплата» — Герман",
         f"   Экстра-баланс: 50{NBSP}000 RUB",
     ]
 
@@ -119,7 +120,7 @@ async def test_income_card_shows_extra_balance(env):
         ("кофе", dict(intent="unclear", clarification="Сколько стоил кофе?"),
          "Сколько стоил кофе?", "unclear"),
         ("хлеб 80, молоко 120", dict(intent="expense", amount=80, multiple_records=True),
-         parser.MULTIPLE, "multiple"),
+         parser.MULTIPLE, "multiple"),  # делитель не вернул ни одной записи
         ("50 лари хинкали", dict(intent="expense", amount=50, currency="GEL"),
          None, "unclear"),
         ("сколько я потратил?", dict(intent="question", query={"metric": "sum"}),
@@ -129,6 +130,8 @@ async def test_income_card_shows_extra_balance(env):
 async def test_no_record_outcomes(env, text, answer, reply, kind):
     await env.onboard(HUMAN)
     env.llm.answer(text, **answer)
+    if answer.get("multiple_records"):
+        env.llm.splits[text] = []
     await env.feed(env.upd.message(HUMAN, text))
     assert await env.txs() == []
     if reply:
@@ -229,14 +232,29 @@ async def test_buttons_change_category_and_delete(env):
     assert env.sent[-1] == "🗑 Удалено — Герман"
 
 
-async def test_income_edit_button_shows_hint(env):
+async def test_income_edit_button_offers_income_categories(env):
     await env.onboard(HUMAN)
     env.llm.answer("+50000", intent="income", amount=50000)
     await env.feed(env.upd.message(HUMAN, "+50000"))
     [tx] = await env.txs()
     await env.feed(env.upd.callback(HUMAN, TxCb(action="edit", id=tx.id).pack()))
-    answer = env.bot.session.of(AnswerCallbackQuery)[-1]
-    assert (answer.text, answer.show_alert) == (texts.INCOME_EDIT_HINT, True)
+    [markup] = env.bot.session.of(EditMessageReplyMarkup)
+    buttons = [b.text for row in markup.reply_markup.inline_keyboard for b in row]
+    assert buttons[0] == "💼 Зарплата" and "🛒 Продукты" not in buttons
+
+    salary = await env.session.scalar(select(Category).where(Category.name == "Зарплата"))
+    await env.feed(
+        env.upd.callback(HUMAN, TxCb(action="cat", id=tx.id, category_id=salary.id).pack())
+    )
+    [tx] = await env.txs()
+    assert tx.category_id == salary.id
+    # расходная категория доходу не подходит
+    food = await env.session.scalar(select(Category).where(Category.name == "Продукты"))
+    await env.feed(
+        env.upd.callback(HUMAN, TxCb(action="cat", id=tx.id, category_id=food.id).pack())
+    )
+    [tx] = await env.txs()
+    assert tx.category_id == salary.id
 
 
 async def test_foreign_record_button_is_rejected(env):
@@ -327,3 +345,100 @@ async def test_group_members_share_records(env):
     sends = env.bot.session.of(SendMessage)
     assert all(s.chat_id == GROUP.id for s in sends)
     assert await env.session.scalar(select(func.count()).select_from(Space)) == 1
+
+
+async def test_splitter_saves_each_record_with_card(env):
+    await env.onboard(HUMAN)
+    env.llm.answer_split(
+        "хлеб 80, молоко 120, +500 кешбэк, кофе",
+        {"intent": "expense", "amount": 80, "category": "Продукты", "note": "хлеб"},
+        {"intent": "expense", "amount": 120, "category": "Продукты", "note": "молоко"},
+        {"intent": "income", "amount": 500, "category": "Проценты и кэшбэк", "note": "кешбэк"},
+        {"intent": "expense", "amount": None, "note": "кофе"},
+    )
+    await env.feed(env.upd.message(HUMAN, "хлеб 80, молоко 120, +500 кешбэк, кофе"))
+
+    txs = await env.txs()
+    assert [(t.type, t.original_amount) for t in txs] == [
+        ("EXPENSE", Decimal("80.00")), ("EXPENSE", Decimal("120.00")),
+        ("INCOME", Decimal("500.00")),
+    ]  # fmt: skip
+    assert len({t.bot_message_id for t in txs}) == 3
+    assert env.sent[-1] == f"Не записала:\n• кофе: {parser.NO_AMOUNT}"
+    [inbound] = await env.inbound()
+    assert (inbound.status, inbound.result_kind) == ("parsed", "multiple")
+
+
+async def test_edit_split_message_into_single_record(env):
+    await env.onboard(HUMAN)
+    env.llm.answer_split(
+        "хлеб 80, молоко 120",
+        {"intent": "expense", "amount": 80, "category": "Продукты"},
+        {"intent": "expense", "amount": 120, "category": "Продукты"},
+    )
+    update = env.upd.message(HUMAN, "хлеб 80, молоко 120")
+    await env.feed(update)
+    first, second = await env.txs()
+
+    # правка reply-ем касается только своей карточки
+    env.llm.answer("не 80, а 90", intent="expense", amount=90, category="Продукты")
+    await env.feed(env.upd.message(HUMAN, "не 80, а 90", reply_to_bot=first.bot_message_id))
+    first, second = await env.txs()
+    assert (first.original_amount, second.original_amount) == (Decimal("90.00"), Decimal("120.00"))
+
+    env.llm.answer("хлеб 80", intent="expense", amount=80, category="Продукты")
+    await env.feed(env.upd.edited(HUMAN, update.message.message_id, "хлеб 80"))
+    live = [t for t in await env.txs() if t.deleted_at is None]
+    assert [t.original_amount for t in live] == [Decimal("80.00")]
+
+
+async def test_voice_message_is_parsed_and_transcribed(env):
+    await env.onboard(HUMAN)
+    env.bot.session.files["v1"] = "такси 1200".encode()
+    env.llm.answer("voice:такси 1200", intent="expense", amount=1200, category="Транспорт",
+                   note="такси", transcript="Такси 1200")  # fmt: skip
+    voice = Voice(file_id="v1", file_unique_id="v1", duration=3)
+    await env.feed(env.upd.message(HUMAN, voice=voice))
+
+    [tx] = await env.txs()
+    assert (tx.original_amount, tx.raw_text) == (Decimal("1200.00"), "Такси 1200")
+    [inbound] = await env.inbound()
+    assert (inbound.input_kind, inbound.text, inbound.voice_file_id) == (
+        "voice",
+        "Такси 1200",
+        "v1",
+    )
+    assert "transcript" in env.llm.calls[-1]["schema"]["properties"]
+
+
+async def test_long_voice_is_rejected_and_failed_voice_is_retried(env):
+    await env.onboard(HUMAN)
+    long_voice = Voice(file_id="v2", file_unique_id="v2", duration=61)
+    await env.feed(env.upd.message(HUMAN, voice=long_voice))
+    assert env.sent == [texts.VOICE_TOO_LONG]
+
+    env.bot.session.files["v3"] = "кофе 300".encode()
+    await env.feed(
+        env.upd.message(HUMAN, voice=Voice(file_id="v3", file_unique_id="v3", duration=2))
+    )
+    assert env.sent[-1] == texts.WAIT  # LLM не ответил — ждём доразбора
+    env.llm.answer("voice:кофе 300", intent="expense", amount=300, category="Кафе и рестораны",
+                   transcript="кофе 300")  # fmt: skip
+    await jobs.llm_retry(env.bot, env.sessionmaker, Deps(env.llm, env.settings))
+    [tx] = await env.txs()
+    assert (tx.original_amount, tx.raw_text) == (Decimal("300.00"), "кофе 300")
+
+
+async def test_spam_is_dropped_before_llm(sessionmaker, session):
+    env = Env(sessionmaker, session)
+    env.settings = Settings(bot_token="42:TEST", database_url="unused", rate_limit_messages=2)
+    env.dp = build_dispatcher(sessionmaker, env.settings, env.llm)
+    await env.onboard(HUMAN)
+    for n in range(4):
+        env.llm.answer(f"такси {n}", intent="expense", amount=n + 1, category="Транспорт")
+        await env.feed(env.upd.message(HUMAN, f"такси {n}"))
+
+    assert len(env.llm.calls) == 2  # третье и четвёртое до Gemini не дошли
+    assert env.sent.count(texts.RATE_LIMITED) == 1  # предупреждение — одно
+    assert len(await env.txs()) == 2
+    assert len(await env.inbound()) == 2  # отброшенные не записываются

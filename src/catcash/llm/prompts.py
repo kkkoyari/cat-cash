@@ -9,7 +9,8 @@ WEEKDAYS_RU = ("понедельник", "вторник", "среда", "чет
 RULES = """Правила:
 1. expense — трата: сумма и на что. Категорию выбери из списка; если подходящей нет — «Другое».
 2. income — доход: сообщение начинается с «+» и после суммы нет слова, обозначающего категорию расходов
-   («+50000», «+50000 зарплата», «+1000$ премия»). Категории у дохода нет, слово после суммы — note.
+   («+50000», «+50000 зарплата», «+1000$ премия»). Категорию дохода выбери из списка категорий доходов;
+   если подходящей нет — последняя в списке. Слово после суммы — note.
    Доход без «+» тоже возможен: «зарплата 50000», «вернули долг 2000».
 3. allocate — «+сумма категория»: «+2000 еда», «+500 на транспорт». Категорию выбери из списка.
 4. question — вопрос о тратах или доходах. Заполни query; даты периода — местные.
@@ -26,20 +27,34 @@ RULES = """Правила:
 9. note — 1–3 слова о сути траты в именительном падеже, без суммы и даты."""
 
 
-def _header(today: date, tz: str, base_currency: str, categories: list[str], members: list[str]):
+def _header(
+    today: date,
+    tz: str,
+    base_currency: str,
+    categories: list[str],
+    members: list[str],
+    income_categories: list[str],
+) -> str:
     return (
         "Ты разбираешь сообщения в чате учёта денег. Каждое сообщение — про деньги.\n"
         f"Сегодня {today.isoformat()} ({WEEKDAYS_RU[today.weekday()]}), часовой пояс {tz}. "
         f"Базовая валюта {base_currency}.\n"
         f"Категории расходов: {', '.join(categories)}.\n"
+        f"Категории доходов: {', '.join(income_categories)}.\n"
         f"Участники: {', '.join(members)}.\n"
     )
 
 
 def system_instruction(
-    *, today: date, tz: str, base_currency: str, categories: list[str], members: list[str]
+    *,
+    today: date,
+    tz: str,
+    base_currency: str,
+    categories: list[str],
+    members: list[str],
+    income_categories: list[str],
 ) -> str:
-    return _header(today, tz, base_currency, categories, members) + "\n" + RULES
+    return _header(today, tz, base_currency, categories, members, income_categories) + "\n" + RULES
 
 
 def correction_instruction(
@@ -49,10 +64,11 @@ def correction_instruction(
     base_currency: str,
     categories: list[str],
     members: list[str],
+    income_categories: list[str],
     record: dict[str, Any],
 ) -> str:
     return (
-        _header(today, tz, base_currency, categories, members)
+        _header(today, tz, base_currency, categories, members, income_categories)
         + "\nПользователь исправляет уже сохранённую запись. Текущие значения записи:\n"
         + json.dumps(record, ensure_ascii=False, default=str)
         + "\n\nВерни запись целиком с учётом исправления: поля, которые пользователь не менял, "
@@ -60,3 +76,28 @@ def correction_instruction(
         "(expense или income), если пользователь явно не превращает трату в доход или наоборот. "
         "multiple_records=false, query=null.\n\n" + RULES
     )
+
+
+def split_instruction(
+    *,
+    today: date,
+    tz: str,
+    base_currency: str,
+    categories: list[str],
+    members: list[str],
+    income_categories: list[str],
+) -> str:
+    return (
+        _header(today, tz, base_currency, categories, members, income_categories)
+        + "\nВ сообщении несколько записей о деньгах. Верни каждую отдельным элементом records "
+        "(не больше 10), в порядке, в каком они идут в тексте. intent каждого — expense, "
+        "income или allocate; общие для всех слова (дата, валюта) применяй к каждой записи.\n\n"
+        + RULES
+    )
+
+
+VOICE_TASK = (
+    "Это голосовое сообщение. Сначала дословно расшифруй его в transcript (по-русски, "
+    "числа — цифрами), затем разбери расшифровку по правилам ниже, как обычный текст."
+)
+VOICE_USER_TEXT = "Голосовое сообщение во вложении."

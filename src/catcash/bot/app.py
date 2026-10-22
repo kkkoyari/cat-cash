@@ -29,7 +29,7 @@ ALLOWED_UPDATES = ["message", "edited_message", "callback_query", "my_chat_membe
 def build_dispatcher(
     sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, llm: LLMClient
 ) -> Dispatcher:
-    dp = Dispatcher(settings=settings, deps=Deps(llm=llm, settings=settings))
+    dp = Dispatcher(settings=settings, deps=Deps.create(llm, settings))
     dp.update.outer_middleware(DbSessionMiddleware(sessionmaker))
     context = ContextMiddleware()
     for observer in (dp.message, dp.edited_message, dp.callback_query):
@@ -70,12 +70,13 @@ async def run(settings: Settings) -> None:
         settings.gemini_api_key.get_secret_value(),
         timeout_seconds=settings.llm_timeout_seconds,
         max_concurrency=settings.llm_max_concurrency,
+        fallback_model=settings.gemini_model_fallback,
     )
     dp = build_dispatcher(sessionmaker, settings, llm)
     scheduler = create_scheduler(
         bot,
         sessionmaker,
-        Deps(llm=llm, settings=settings),
+        Deps(llm=llm, settings=settings),  # llm_retry — без лимита: сообщения уже приняты
         OpenErApiProvider(settings.fx_api_url),
     )
     attach_scheduler(dp, scheduler)

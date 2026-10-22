@@ -114,12 +114,14 @@ def test_report_text():
         expense=Decimal(46600),
         by_category=[(Category(emoji="🛒", name="Продукты"), Decimal(34600)),
                      (Category(emoji="🚕", name="Транспорт"), Decimal(12000))],
+        income_by_category=[(Category(emoji="💼", name="Зарплата"), Decimal(50000))],
         by_member=[(User(first_name="Герман"), Decimal(30000)),
                    (User(first_name="Вика"), Decimal(16600))],
     )  # fmt: skip
     assert formatting.report(rep, base_currency="RUB", today=TODAY).splitlines() == [
         "📊 Отчёт за сентябрь (1–30 сен)",
         f"Доходы: 50{NBSP}000 RUB",
+        f"💼 Зарплата — 50{NBSP}000 (100%)",
         f"Расходы: 46{NBSP}600 RUB",
         f"🛒 Продукты — 34{NBSP}600 (74%)",
         f"🚕 Транспорт — 12{NBSP}000 (25%)",
@@ -138,3 +140,27 @@ def test_settings_parsers():
     assert spaces.split_category_name("Кафе и бары") == ("", "Кафе и бары")
     with pytest.raises(spaces.SettingsInputError):
         spaces.split_category_name("🐱")
+
+
+def test_report_comparison():
+    period = reports.budget_month(SPACE, TODAY)
+    prev_period = reports.budget_month(SPACE, date(2026, 9, 10))
+    food = Category(id=1, emoji="🛒", name="Продукты")
+    previous = reports.Report(
+        prev_period, Decimal(60000), Decimal(40000), [(food, Decimal(40000))], [], []
+    )
+    rep = reports.Report(
+        period, Decimal(57000), Decimal(46000), [(food, Decimal(46000))], [], [], previous
+    )
+    lines = formatting.report(rep, base_currency="RUB", today=TODAY).splitlines()
+    assert f"🛒 Продукты — 46{NBSP}000 (100%, +15%)" in lines
+    assert lines[-1] == (f"К прошлому месяцу: расходы +15% (40{NBSP}000 → 46{NBSP}000), доходы −5%")
+
+
+def test_previous_period():
+    month = reports.budget_month(SPACE, TODAY)
+    prev = reports.previous_period(SPACE, month)
+    assert (prev.first_day, prev.last_day) == (date(2026, 9, 1), date(2026, 9, 30))
+    week = reports.days_period(date(2026, 10, 15), date(2026, 10, 21), "Europe/Moscow")
+    prev = reports.previous_period(SPACE, week)
+    assert (prev.first_day, prev.last_day) == (date(2026, 10, 8), date(2026, 10, 14))

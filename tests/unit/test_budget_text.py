@@ -131,3 +131,35 @@ def test_month_summary_texts():
     lines = formatting.month_summary(over, tz="Europe/Moscow", base_currency="RUB").splitlines()
     assert lines[1] == f"Перерасход 3{NBSP}200 RUB списан с экстра-баланса → −3{NBSP}200 RUB."
     assert lines[2] == "Бюджет ноября не задан — /settings → Бюджет."
+
+
+def test_forecast_factor():
+    early = datetime(2026, 10, 2, 9, tzinfo=UTC)  # 2 октября по Москве — рано
+    assert budgets.forecast_factor(OCTOBER, "Europe/Moscow", early) is None
+    tenth = datetime(2026, 10, 10, 9, tzinfo=UTC)
+    assert budgets.forecast_factor(OCTOBER, "Europe/Moscow", tenth) == Decimal(31) / 10
+    after = datetime(2026, 11, 2, tzinfo=UTC)
+    assert budgets.forecast_factor(OCTOBER, "Europe/Moscow", after) is None
+
+
+def test_budget_report_with_forecast():
+    summary = _summary([(FOOD, 40000, 0, 20000), (TAXI, 10000, 0, 2000)])
+    report = formatting.budget_report(
+        summary, tz="Europe/Moscow", base_currency="RUB", extra_balance=Decimal(0),
+        forecast_factor=Decimal(31) / 10,
+    )  # fmt: skip
+    lines = report.splitlines()
+    assert lines[1].endswith(f"потрачено 20{NBSP}000 (50%) 📈 ~62{NBSP}000")
+    assert lines[2].endswith("(20%)")  # прогноз 6 200 < 10 000 — без пометки
+    assert f"Прогноз на конец месяца: ~68{NBSP}200 RUB" in lines
+
+
+def test_pace_alert_text():
+    text = formatting.alert(
+        category=FOOD, threshold=0, budget=Decimal(42000), spent=Decimal(16000), pct=38,
+        suggestion=Decimal(7000), extra_balance=Decimal(46000), base_currency="RUB",
+        forecast=Decimal("48123"),
+    )  # fmt: skip
+    assert text.splitlines()[0] == (
+        f"📈 🛒 Продукты: при текущем темпе к концу месяца выйдет ~48{NBSP}100 из 42{NBSP}000 RUB."
+    )
