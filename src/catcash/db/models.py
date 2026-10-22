@@ -1,0 +1,335 @@
+"""ORM-модели. Целевая схема — SPEC.md, раздел 6."""
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import (
+    CHAR,
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Identity,
+    Index,
+    Integer,
+    Numeric,
+    SmallInteger,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy import (
+    text as sql_text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from catcash.db.base import Base
+
+Money = Numeric(14, 2)
+Rate = Numeric(18, 8)
+Currency = CHAR(3)
+
+
+def _id() -> Mapped[int]:
+    return mapped_column(BigInteger, Identity(always=True), primary_key=True)
+
+
+def _now() -> Mapped[datetime]:
+    return mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = _id()
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, unique=True)
+    first_name: Mapped[str] = mapped_column(Text, nullable=False)
+    username: Mapped[str | None] = mapped_column(Text)
+    language_code: Mapped[str | None] = mapped_column(Text)
+    timezone: Mapped[str] = mapped_column(Text, nullable=False)
+    # Циклическая ссылка users <-> spaces: FK создаётся отдельным шагом миграции.
+    personal_space_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("spaces.id", use_alter=True)
+    )
+    created_at: Mapped[datetime] = _now()
+
+
+class Space(Base):
+    __tablename__ = "spaces"
+    __table_args__ = (
+        CheckConstraint("type IN ('personal','family')", name="type"),
+        CheckConstraint("month_start_day BETWEEN 1 AND 28", name="month_start_day"),
+        CheckConstraint("status IN ('active','archived')", name="status"),
+        CheckConstraint("(type = 'personal') = (telegram_chat_id IS NULL)", name="chat_id_by_type"),
+    )
+
+    id: Mapped[int] = _id()
+    type: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    telegram_chat_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
+    owner_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
+    base_currency: Mapped[str] = mapped_column(Currency, nullable=False)
+    timezone: Mapped[str] = mapped_column(Text, nullable=False)
+    month_start_day: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, server_default=sql_text("1")
+    )
+    weekly_report_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=sql_text("true")
+    )
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default=sql_text("'active'"))
+    created_at: Mapped[datetime] = _now()
+
+
+class SpaceMember(Base):
+    __tablename__ = "space_members"
+    __table_args__ = (CheckConstraint("role IN ('owner','member')", name="role"),)
+
+    space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), primary_key=True)
+    role: Mapped[str] = mapped_column(Text, nullable=False)
+    input_currency: Mapped[str | None] = mapped_column(Currency)
+    joined_at: Mapped[datetime] = _now()
+    left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Category(Base):
+    __tablename__ = "categories"
+
+    id: Mapped[int] = _id()
+    space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    emoji: Mapped[str] = mapped_column(Text, nullable=False, server_default=sql_text("''"))
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sql_text("0"))
+    is_default: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=sql_text("false")
+    )
+    is_archived: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=sql_text("false")
+    )
+
+
+Index(
+    "uq_categories_space_id_lower_name",
+    Category.space_id,
+    func.lower(Category.name),
+    unique=True,
+)
+
+
+class InboundMessage(Base):
+    __tablename__ = "inbound_messages"
+    __table_args__ = (
+        CheckConstraint("input_kind IN ('text','voice')", name="input_kind"),
+        CheckConstraint("status IN ('pending','parsed','unclear','failed')", name="status"),
+        CheckConstraint(
+            "result_kind IN ('transaction','allocation','question','unclear','multiple')",
+            name="result_kind",
+        ),
+        UniqueConstraint("chat_id", "message_id"),
+    )
+
+    id: Mapped[int] = _id()
+    space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), nullable=False)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    input_kind: Mapped[str] = mapped_column(Text, nullable=False, server_default=sql_text("'text'"))
+    message_sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    result_kind: Mapped[str | None] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sql_text("0"))
+    model: Mapped[str | None] = mapped_column(Text)
+    llm_response: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    # Сообщение «⏳ Запишу чуть позже»: удаляется после доразбора (SPEC 7.7, журнал решений).
+    wait_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+
+
+class Transaction(Base):
+    __tablename__ = "transactions"
+    __table_args__ = (
+        CheckConstraint("type IN ('EXPENSE','INCOME')", name="type"),
+        CheckConstraint("original_amount > 0", name="original_amount_positive"),
+        CheckConstraint("exchange_rate > 0", name="exchange_rate_positive"),
+        CheckConstraint("(type = 'EXPENSE') = (category_id IS NOT NULL)", name="category_by_type"),
+        Index(
+            "ix_transactions_space_id_spent_at",
+            "space_id",
+            "spent_at",
+            postgresql_where=sql_text("deleted_at IS NULL"),
+        ),
+        Index(
+            "ix_transactions_space_id_category_id_spent_at",
+            "space_id",
+            "category_id",
+            "spent_at",
+            postgresql_where=sql_text("deleted_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = _id()
+    space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), nullable=False)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
+    inbound_message_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("inbound_messages.id")
+    )
+    type: Mapped[str] = mapped_column(Text, nullable=False)
+    category_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("categories.id"))
+    original_amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
+    original_currency: Mapped[str] = mapped_column(Currency, nullable=False)
+    exchange_rate: Mapped[Decimal] = mapped_column(Rate, nullable=False)
+    base_amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
+    rate_date: Mapped[date] = mapped_column(Date, nullable=False)
+    note: Mapped[str | None] = mapped_column(Text)
+    raw_text: Mapped[str] = mapped_column(Text, nullable=False)
+    spent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    message_sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+    updated_by_user_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    source_chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    source_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    bot_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BudgetDefault(Base):
+    __tablename__ = "budget_defaults"
+    __table_args__ = (CheckConstraint("amount >= 0", name="amount_non_negative"),)
+
+    space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), primary_key=True)
+    category_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("categories.id"), primary_key=True
+    )
+    amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
+    updated_at: Mapped[datetime] = _now()
+
+
+class BudgetPeriod(Base):
+    __tablename__ = "budget_periods"
+    __table_args__ = (
+        CheckConstraint("status IN ('open','closed')", name="status"),
+        UniqueConstraint("space_id", "period_start"),
+        Index(
+            "uq_budget_periods_space_id_open",
+            "space_id",
+            unique=True,
+            postgresql_where=sql_text("status = 'open'"),
+        ),
+    )
+
+    id: Mapped[int] = _id()
+    space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    # Только для итогового сообщения; источник истины — формулы SPEC 6.1.
+    leftover_snapshot: Mapped[Decimal | None] = mapped_column(Money)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BudgetLimit(Base):
+    __tablename__ = "budget_limits"
+    __table_args__ = (CheckConstraint("amount >= 0", name="amount_non_negative"),)
+
+    budget_period_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("budget_periods.id"), primary_key=True
+    )
+    category_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("categories.id"), primary_key=True
+    )
+    amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
+
+
+class BudgetAllocation(Base):
+    __tablename__ = "budget_allocations"
+    __table_args__ = (CheckConstraint("original_amount > 0", name="original_amount_positive"),)
+
+    id: Mapped[int] = _id()
+    space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), nullable=False)
+    budget_period_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("budget_periods.id"), nullable=False
+    )
+    category_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("categories.id"), nullable=False
+    )
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
+    inbound_message_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("inbound_messages.id")
+    )
+    original_amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
+    original_currency: Mapped[str] = mapped_column(Currency, nullable=False)
+    exchange_rate: Mapped[Decimal] = mapped_column(Rate, nullable=False)
+    base_amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
+    raw_text: Mapped[str] = mapped_column(Text, nullable=False)
+    source_chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    source_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    bot_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = _now()
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AlertRule(Base):
+    __tablename__ = "alert_rules"
+    __table_args__ = (
+        CheckConstraint("threshold_pct BETWEEN 1 AND 200", name="threshold_pct"),
+        UniqueConstraint("space_id", "threshold_pct"),
+    )
+
+    id: Mapped[int] = _id()
+    space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), nullable=False)
+    threshold_pct: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+
+
+class AlertEvent(Base):
+    __tablename__ = "alert_events"
+
+    budget_period_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("budget_periods.id"), primary_key=True
+    )
+    category_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("categories.id"), primary_key=True
+    )
+    threshold_pct: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    sent_at: Mapped[datetime] = _now()
+
+
+class CurrencyRate(Base):
+    __tablename__ = "currency_rates"
+
+    base: Mapped[str] = mapped_column(Currency, primary_key=True)  # всегда 'USD'
+    quote: Mapped[str] = mapped_column(Currency, primary_key=True)
+    rate: Mapped[Decimal] = mapped_column(Rate, nullable=False)  # 1 USD = rate quote
+    rate_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    fetched_at: Mapped[datetime] = _now()
+
+
+class JobRun(Base):
+    __tablename__ = "job_runs"
+
+    job: Mapped[str] = mapped_column(Text, primary_key=True)
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    done_at: Mapped[datetime] = _now()
+
+
+class PendingInput(Base):
+    """Ожидание текстового ввода (онбординг, /settings) вместо FSM в памяти."""
+
+    __tablename__ = "pending_inputs"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), primary_key=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=sql_text("'{}'::jsonb")
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

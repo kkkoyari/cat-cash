@@ -1,0 +1,78 @@
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from catcash.db.models import InboundMessage
+
+
+async def insert_new(
+    session: AsyncSession,
+    *,
+    space_id: int,
+    user_id: int,
+    chat_id: int,
+    message_id: int,
+    text: str,
+    message_sent_at: datetime,
+) -> InboundMessage | None:
+    """INSERT ... ON CONFLICT (chat_id, message_id) DO NOTHING; None — повторная доставка."""
+    stmt = (
+        insert(InboundMessage)
+        .values(
+            space_id=space_id,
+            user_id=user_id,
+            chat_id=chat_id,
+            message_id=message_id,
+            text=text,
+            message_sent_at=message_sent_at,
+            status="pending",
+        )
+        .on_conflict_do_nothing(index_elements=[InboundMessage.chat_id, InboundMessage.message_id])
+        .returning(InboundMessage)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def get_by_message(
+    session: AsyncSession, space_id: int, chat_id: int, message_id: int
+) -> InboundMessage | None:
+    stmt = select(InboundMessage).where(
+        InboundMessage.space_id == space_id,
+        InboundMessage.chat_id == chat_id,
+        InboundMessage.message_id == message_id,
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def update_fields(
+    session: AsyncSession, space_id: int, inbound_id: int, **values: Any
+) -> None:
+    await session.execute(
+        update(InboundMessage)
+        .where(InboundMessage.space_id == space_id, InboundMessage.id == inbound_id)
+        .values(updated_at=func.now(), **values)
+        .execution_options(synchronize_session="fetch")
+    )
+
+
+async def list_pending_ids(session: AsyncSession, limit: int) -> list[int]:
+    """Задача llm_retry: pending по всем спейсам; дальше каждая строка — со своим space_id."""
+    stmt = (
+        select(InboundMessage.id)
+        .where(InboundMessage.status == "pending")
+        .order_by(InboundMessage.id)
+        .limit(limit)
+    )
+    return list((await session.execute(stmt)).scalars())
+
+
+async def lock_pending(session: AsyncSession, inbound_id: int) -> InboundMessage | None:
+    stmt = (
+        select(InboundMessage)
+        .where(InboundMessage.id == inbound_id, InboundMessage.status == "pending")
+        .with_for_update(skip_locked=True)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()

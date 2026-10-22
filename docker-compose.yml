@@ -1,0 +1,18 @@
+# Сервер (Dockge): только бот. Postgres общий для всех ботов и живёт в отдельном стеке;
+# бот ходит к нему по внешней сети backend_net.
+# Подключение — из .env: DATABASE_URL (пользователь, пароль, хост, база) и DB_SCHEMA.
+# Запуск: docker compose up -d --build
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes: [backups:/backups]
+    networks: [backend_net]
+    mem_limit: 300m
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+networks:
+  backend_net:
+    external: true
+volumes:
+  backups:

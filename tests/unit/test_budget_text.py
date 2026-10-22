@@ -1,0 +1,133 @@
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from catcash.bot import formatting
+from catcash.db.models import BudgetAllocation, BudgetPeriod, Category
+from catcash.services import alerts, budgets
+
+NBSP = " "
+FOOD = Category(id=1, emoji="🛒", name="Продукты")
+TAXI = Category(id=2, emoji="🚕", name="Транспорт")
+CAFE = Category(id=3, emoji="🍽", name="Кафе и рестораны")
+HOME = Category(id=4, emoji="🏠", name="Дом")
+OCTOBER = BudgetPeriod(
+    period_start=datetime(2026, 9, 30, 21, tzinfo=UTC),
+    period_end=datetime(2026, 10, 31, 21, tzinfo=UTC),
+)
+
+
+def test_parse_template():
+    text = (
+        "🛒 продукты 40 000\nКафе и рестораны: 15000,50\nТранспорт — 10000\nКосмос 5\nпросто текст"
+    )
+    parsed = budgets.parse_template(text, [FOOD, TAXI, CAFE])
+    assert parsed.amounts == {
+        1: Decimal("40000.00"),
+        3: Decimal("15000.50"),
+        2: Decimal("10000.00"),
+    }
+    assert parsed.errors == ["Космос 5", "просто текст"]
+    assert budgets.parse_template("Очистить", [FOOD]).clear
+
+
+def test_alert_suggestion_matches_spec_example():
+    assert alerts.suggestion(Decimal("42000"), Decimal("33600")) == Decimal("5000")
+    assert alerts.suggestion(Decimal("10000"), Decimal("12300")) == Decimal("3000")
+    assert alerts.suggestion(Decimal("500"), Decimal("450")) == Decimal("100")
+
+
+def test_period_labels():
+    assert formatting.period_range(OCTOBER, "Europe/Moscow") == "1–31 окт"
+    assert formatting.period_month(OCTOBER, "Europe/Moscow") == 10
+    shifted = BudgetPeriod(
+        period_start=datetime(2026, 9, 24, 21, tzinfo=UTC),
+        period_end=datetime(2026, 10, 24, 21, tzinfo=UTC),
+    )
+    assert formatting.period_range(shifted, "Europe/Moscow") == "25 сен – 24 окт"
+    assert formatting.period_month(shifted, "Europe/Moscow") == 10
+
+
+def test_allocation_card_matches_spec():
+    allocation = BudgetAllocation(
+        original_amount=Decimal("2000"), original_currency="RUB", base_amount=Decimal("2000")
+    )
+    card = formatting.allocation_card(
+        allocation, category=FOOD, author="Герман", base_currency="RUB", month=10,
+        category_budget=Decimal("42000"), extra_balance=Decimal("46000"),
+    )  # fmt: skip
+    assert card.splitlines() == [
+        f"➕ 2{NBSP}000 RUB → 🛒 Продукты на октябрь — Герман",
+        f"   Бюджет категории: 42{NBSP}000 RUB · Экстра-баланс: 46{NBSP}000 RUB",
+    ]
+    negative = formatting.allocation_card(
+        allocation, category=FOOD, author="Герман", base_currency="RUB", month=10,
+        category_budget=Decimal("42000"), extra_balance=Decimal("-500"),
+    )  # fmt: skip
+    assert negative.splitlines()[-1] == "⚠ Экстра-баланс ушёл в минус"
+
+
+def test_alert_texts_match_spec():
+    common = dict(category=FOOD, budget=Decimal("42000"), suggestion=Decimal("5000"),
+                  extra_balance=Decimal("46000"), base_currency="RUB")  # fmt: skip
+    text = formatting.alert(threshold=80, spent=Decimal("33600"), pct=80, **common)
+    assert text.splitlines() == [
+        f"⚠ 🛒 Продукты: потрачено 33{NBSP}600 из 42{NBSP}000 RUB (80%).",
+        f"Можно добавить из экстра-баланса: «+5{NBSP}000 продукты». "
+        f"Экстра-баланс: 46{NBSP}000 RUB.",
+    ]
+    over = formatting.alert(threshold=100, spent=Decimal("43000"), pct=102, **common)
+    assert over.startswith("🔴 Лимит превышен: 🛒 Продукты: потрачено")
+
+
+def _summary(lines, unbudgeted=(), spent_total=None):
+    lines = [
+        budgets.CategoryLine(c, Decimal(lim), Decimal(al), Decimal(sp)) for c, lim, al, sp in lines
+    ]
+    unb = [budgets.CategoryLine(c, Decimal(0), Decimal(0), Decimal(sp)) for c, sp in unbudgeted]
+    total = spent_total if spent_total is not None else sum(x.spent for x in lines + unb)
+    return budgets.PeriodSummary(OCTOBER, lines, unb, Decimal(total))
+
+
+def test_budget_report():
+    summary = _summary(
+        [(FOOD, 40000, 2000, 31200), (TAXI, 10000, 0, 10600)], unbudgeted=[(HOME, 3000)]
+    )
+    report = formatting.budget_report(
+        summary, tz="Europe/Moscow", base_currency="RUB", extra_balance=Decimal("46000")
+    )
+    assert report.splitlines() == [
+        f"Бюджет октября (1–31 окт): 52{NBSP}000 RUB",
+        f"🛒 Продукты: 42{NBSP}000 · 80% · потрачено 31{NBSP}200 (74%)",
+        f"🚕 Транспорт: 10{NBSP}000 · 19% · потрачено 10{NBSP}600 (106%) ⚠",
+        f"Без лимита: 🏠 Дом 3{NBSP}000",
+        f"Итого потрачено: 44{NBSP}800 из 52{NBSP}000 RUB",
+        f"Экстра-баланс: 46{NBSP}000 RUB",
+    ]
+
+
+def test_budget_report_without_template():
+    summary = _summary([], unbudgeted=[(HOME, 3000)])
+    report = formatting.budget_report(
+        summary, tz="Europe/Moscow", base_currency="RUB", extra_balance=Decimal("-3000")
+    )
+    assert report.splitlines()[0] == "Бюджет октября (1–31 окт) не задан."
+    assert report.splitlines()[-1] == "Задать бюджет по категориям — /settings → Бюджет."
+
+
+def test_month_summary_texts():
+    november = BudgetPeriod(
+        period_start=datetime(2026, 10, 31, 21, tzinfo=UTC),
+        period_end=datetime(2026, 11, 30, 21, tzinfo=UTC),
+    )
+    closed = _summary([(FOOD, 102000, 0, 96300)])
+    roll = budgets.RollResult(closed, november, Decimal("100000"), Decimal("51700"))
+    assert formatting.month_summary(roll, tz="Europe/Moscow", base_currency="RUB").splitlines() == [
+        f"📊 Итог октября: потрачено 96{NBSP}300 из 102{NBSP}000 RUB.",
+        f"Остаток 5{NBSP}700 RUB ушёл в экстра-баланс → 51{NBSP}700 RUB.",
+        f"Бюджет ноября: 100{NBSP}000 RUB (по шаблону).",
+    ]
+    over = budgets.RollResult(_summary([(FOOD, 10000, 0, 13200)]), november, Decimal(0),
+                              Decimal("-3200"))  # fmt: skip
+    lines = formatting.month_summary(over, tz="Europe/Moscow", base_currency="RUB").splitlines()
+    assert lines[1] == f"Перерасход 3{NBSP}200 RUB списан с экстра-баланса → −3{NBSP}200 RUB."
+    assert lines[2] == "Бюджет ноября не задан — /settings → Бюджет."
