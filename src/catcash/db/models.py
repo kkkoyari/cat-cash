@@ -98,9 +98,12 @@ class SpaceMember(Base):
 
 class Category(Base):
     __tablename__ = "categories"
+    __table_args__ = (CheckConstraint("kind IN ('expense','income')", name="kind"),)
 
     id: Mapped[int] = _id()
     space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), nullable=False)
+    # Этап 6: категории доходов. is_default — «Другое» у расходных, «Прочие доходы» у доходных.
+    kind: Mapped[str] = mapped_column(Text, nullable=False, server_default=sql_text("'expense'"))
     name: Mapped[str] = mapped_column(Text, nullable=False)
     emoji: Mapped[str] = mapped_column(Text, nullable=False, server_default=sql_text("''"))
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sql_text("0"))
@@ -146,6 +149,8 @@ class InboundMessage(Base):
     model: Mapped[str | None] = mapped_column(Text)
     llm_response: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     latency_ms: Mapped[int | None] = mapped_column(Integer)
+    # Этап 6: file_id голосового — чтобы доразобрать его задачей llm_retry.
+    voice_file_id: Mapped[str | None] = mapped_column(Text)
     # Сообщение «⏳ Запишу чуть позже»: удаляется после доразбора (SPEC 7.7, журнал решений).
     wait_message_id: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = _now()
@@ -158,7 +163,6 @@ class Transaction(Base):
         CheckConstraint("type IN ('EXPENSE','INCOME')", name="type"),
         CheckConstraint("original_amount > 0", name="original_amount_positive"),
         CheckConstraint("exchange_rate > 0", name="exchange_rate_positive"),
-        CheckConstraint("(type = 'EXPENSE') = (category_id IS NOT NULL)", name="category_by_type"),
         Index(
             "ix_transactions_space_id_spent_at",
             "space_id",
@@ -181,7 +185,10 @@ class Transaction(Base):
         BigInteger, ForeignKey("inbound_messages.id")
     )
     type: Mapped[str] = mapped_column(Text, nullable=False)
-    category_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("categories.id"))
+    # Категория обязательна у расходов и (с этапа 6) у доходов; её kind совпадает с type.
+    category_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("categories.id"), nullable=False
+    )
     original_amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
     original_currency: Mapped[str] = mapped_column(Currency, nullable=False)
     exchange_rate: Mapped[Decimal] = mapped_column(Rate, nullable=False)

@@ -5,7 +5,11 @@ from catcash.db.models import Category
 
 
 async def create_many(
-    session: AsyncSession, space_id: int, items: list[tuple[str, str, bool]]
+    session: AsyncSession,
+    space_id: int,
+    items: list[tuple[str, str, bool]],
+    kind: str = "expense",
+    first_order: int = 0,
 ) -> None:
     """items: (emoji, name, is_default) в порядке сортировки."""
     if not items:
@@ -16,19 +20,25 @@ async def create_many(
             "emoji": emoji,
             "name": name,
             "is_default": is_default,
-            "sort_order": index,
+            "kind": kind,
+            "sort_order": first_order + index,
         }
         for index, (emoji, name, is_default) in enumerate(items)
     ]
     await session.execute(insert(Category), rows)
 
 
-async def list_active(session: AsyncSession, space_id: int) -> list[Category]:
+async def list_active(
+    session: AsyncSession, space_id: int, kind: str | None = None
+) -> list[Category]:
+    """Неархивные категории; kind — только расходные или только доходные."""
     stmt = (
         select(Category)
         .where(Category.space_id == space_id, Category.is_archived.is_(False))
         .order_by(Category.sort_order, Category.id)
     )
+    if kind is not None:
+        stmt = stmt.where(Category.kind == kind)
     return list((await session.execute(stmt)).scalars())
 
 
@@ -47,15 +57,19 @@ async def list_all(session: AsyncSession, space_id: int) -> list[Category]:
     return list((await session.execute(stmt)).scalars())
 
 
-async def create(session: AsyncSession, space_id: int, name: str, emoji: str) -> Category:
+async def create(
+    session: AsyncSession, space_id: int, name: str, emoji: str, kind: str = "expense"
+) -> Category:
     sort_order = (
         await session.execute(
             select(func.coalesce(func.max(Category.sort_order), 0)).where(
-                Category.space_id == space_id, Category.is_default.is_(False)
+                Category.space_id == space_id,
+                Category.kind == kind,
+                Category.is_default.is_(False),
             )
         )
     ).scalar_one() + 1
-    category = Category(space_id=space_id, name=name, emoji=emoji, sort_order=sort_order)
+    category = Category(space_id=space_id, name=name, emoji=emoji, sort_order=sort_order, kind=kind)
     session.add(category)
     await session.flush()
     return category

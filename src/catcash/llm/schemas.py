@@ -37,6 +37,7 @@ class ParsedMessage(BaseModel):
     multiple_records: bool = False
     query: Query | None = None
     clarification: str | None = None
+    transcript: str | None = None  # только для голосовых (SPEC 14.1)
 
 
 def _nullable(schema: dict[str, Any]) -> dict[str, Any]:
@@ -47,7 +48,9 @@ def _enum_or_string(values: list[str]) -> dict[str, Any]:
     return {"type": "string", "enum": values} if values else {"type": "string"}
 
 
-def response_schema(categories: list[str], members: list[str]) -> dict[str, Any]:
+def response_schema(
+    categories: list[str], members: list[str], transcript: bool = False
+) -> dict[str, Any]:
     """JSON Schema ответа: категории и участники — enum, модель не может их выдумать."""
     category = _nullable(_enum_or_string(categories))
     query = {
@@ -77,9 +80,54 @@ def response_schema(categories: list[str], members: list[str]) -> dict[str, Any]
         "query": _nullable(query),
         "clarification": _nullable({"type": "string"}),
     }
+    if transcript:
+        properties = {"transcript": {"type": "string"}, **properties}
     return {
         "type": "object",
         "properties": properties,
         "required": list(properties),
         "propertyOrdering": list(properties),
+    }
+
+
+MAX_SPLIT_RECORDS = 10
+
+
+class SplitRecord(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    intent: Literal["expense", "income", "allocate"]
+    amount: Decimal | None = None
+    currency: str | None = None
+    category: str | None = None
+    note: str | None = None
+    date: dt.date | None = None
+
+    def as_parsed(self) -> ParsedMessage:
+        return ParsedMessage(**self.model_dump(), multiple_records=False)
+
+
+class SplitMessage(BaseModel):
+    """Ответ агента-делителя (SPEC 14.1): по элементу на запись."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    records: list[SplitRecord]
+
+
+def split_schema(categories: list[str], members: list[str]) -> dict[str, Any]:
+    single = response_schema(categories, members)["properties"]
+    item_fields = ("amount", "currency", "category", "note", "date")
+    item = {
+        "type": "object",
+        "properties": {
+            "intent": {"type": "string", "enum": ["expense", "income", "allocate"]},
+            **{name: single[name] for name in item_fields},
+        },
+        "required": ["intent", *item_fields],
+    }
+    return {
+        "type": "object",
+        "properties": {"records": {"type": "array", "items": item, "maxItems": MAX_SPLIT_RECORDS}},
+        "required": ["records"],
     }

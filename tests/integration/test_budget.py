@@ -328,4 +328,26 @@ async def test_edited_message_switches_allocation_and_expense(env):
     )
     assert allocation.deleted_at is not None
     assert formatting.allocation_deleted("Герман") in env.sent
-    assert env.sent[-1].startswith(f"✅ 2{NBSP}000 RUB · 🛒 Продукты")
+    assert any(t.startswith(f"✅ 2{NBSP}000 RUB · 🛒 Продукты") for t in env.sent)
+
+
+async def test_pace_alert_once_per_period(env, session):
+    space = await env.onboard()
+    period = await env.set_limit(space, "Продукты", 1000)
+    # период идёт десятый день из 31
+    now = datetime.now(UTC)
+    await session.execute(
+        update(BudgetPeriod)
+        .where(BudgetPeriod.id == period.id)
+        .values(period_start=now - timedelta(days=9, hours=1), period_end=now + timedelta(days=21))
+    )
+    await session.commit()
+    env.llm.answer("продукты 400", intent="expense", amount=400, category="Продукты")
+    env.llm.answer("продукты 10", intent="expense", amount=10, category="Продукты")
+
+    await env.feed(env.upd.message(HUMAN, "продукты 400"))
+    assert env.sent[-1].startswith("📈 🛒 Продукты: при текущем темпе к концу месяца выйдет ~1")
+    await env.feed(env.upd.message(HUMAN, "продукты 10"))
+    assert env.sent[-1].startswith("✅ 10 RUB")
+    events = (await session.scalars(select(AlertEvent.threshold_pct))).all()
+    assert events == [0]

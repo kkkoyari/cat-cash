@@ -17,6 +17,8 @@ async def insert_new(
     message_id: int,
     text: str,
     message_sent_at: datetime,
+    input_kind: str = "text",
+    voice_file_id: str | None = None,
 ) -> InboundMessage | None:
     """INSERT ... ON CONFLICT (chat_id, message_id) DO NOTHING; None — повторная доставка."""
     stmt = (
@@ -28,6 +30,8 @@ async def insert_new(
             message_id=message_id,
             text=text,
             message_sent_at=message_sent_at,
+            input_kind=input_kind,
+            voice_file_id=voice_file_id,
             status="pending",
         )
         .on_conflict_do_nothing(index_elements=[InboundMessage.chat_id, InboundMessage.message_id])

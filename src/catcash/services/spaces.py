@@ -29,6 +29,16 @@ DEFAULT_CATEGORIES: list[tuple[str, str, bool]] = [
     ("📦", "Другое", True),
 ]
 
+# Стартовые доходные категории (SPEC 14.1); порядок — после расходных.
+DEFAULT_INCOME_CATEGORIES: list[tuple[str, str, bool]] = [
+    ("💼", "Зарплата", False),
+    ("💻", "Подработка", False),
+    ("↩", "Возвраты", False),
+    ("🏦", "Проценты и кэшбэк", False),
+    ("💰", "Прочие доходы", True),
+]
+INCOME_ORDER_START = 100
+
 DEFAULT_ALERT_THRESHOLDS = [80, 100]
 
 
@@ -40,6 +50,9 @@ class SpaceDefaults:
 
 async def _init_space(session: AsyncSession, space: Space, now: datetime) -> None:
     await categories_repo.create_many(session, space.id, DEFAULT_CATEGORIES)
+    await categories_repo.create_many(
+        session, space.id, DEFAULT_INCOME_CATEGORIES, kind="income", first_order=INCOME_ORDER_START
+    )
     await budgets_repo.create_alert_rules(session, space.id, DEFAULT_ALERT_THRESHOLDS)
     await budgets.ensure_open_period(session, space, now)
 
@@ -213,11 +226,13 @@ def split_category_name(text: str) -> tuple[str, str]:
     return emoji, name
 
 
-async def add_category(session: AsyncSession, space: Space, text: str) -> Category:
+async def add_category(
+    session: AsyncSession, space: Space, text: str, kind: str = "expense"
+) -> Category:
     emoji, name = split_category_name(text)
     if await categories_repo.name_taken(session, space.id, name):
         raise SettingsInputError(f"Категория «{name}» уже есть")
-    return await categories_repo.create(session, space.id, name, emoji)
+    return await categories_repo.create(session, space.id, name, emoji, kind)
 
 
 async def rename_category(
@@ -242,7 +257,7 @@ async def archive_category(session: AsyncSession, space: Space, category_id: int
     if category is None or category.is_archived:
         raise SettingsInputError("Категория не найдена")
     if category.is_default:
-        raise SettingsInputError("Категорию «Другое» архивировать нельзя")
+        raise SettingsInputError(f"Категорию «{category.name}» архивировать нельзя")
     await categories_repo.update_fields(session, space.id, category.id, is_archived=True)
     await session.refresh(category)
     return category

@@ -58,7 +58,7 @@ def test_foreign_expense_card_shows_base_amount():
 def test_income_card_with_extra_balance_and_editor():
     card = formatting.transaction_card(
         tx(type="INCOME", original_amount=Decimal("50000"), note="зарплата"),
-        category=None,
+        category=Category(emoji="💼", name="Зарплата"),
         author="Герман",
         base_currency="RUB",
         local_day=TODAY,
@@ -67,7 +67,7 @@ def test_income_card_with_extra_balance_and_editor():
         editor="Вика",
     )
     assert card.splitlines() == [
-        f"💰 Доход 50{NBSP}000 RUB · «зарплата» — Герман",
+        f"💰 Доход 50{NBSP}000 RUB · 💼 Зарплата · «зарплата» — Герман",
         f"   Экстра-баланс: 98{NBSP}000 RUB",
         "✏ изменил(а) Вика",
     ]

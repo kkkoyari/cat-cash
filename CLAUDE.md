@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-CatCash is a Telegram bot for personal and family budgeting (Russian-language UI). **`SPEC.md` is the source of truth** (written in Russian). Implementation proceeds by the stages in SPEC.md §14 (MVP = stages 1–5); a stage is done only when its acceptance criteria are met and tests pass. Stages 1 (skeleton, schema, `/start` onboarding, family spaces), 2 (Gemini parsing, expense/income records, cards, edits, `llm_retry`) 3 (FX rates, conversion, `/currency`, base-currency change in `/settings`) 4 (budget template, allocations, extra balance, alerts, `period_roll`, `/budget`) and 5 (free-text questions, `/report`, `/last`, `/family`, `/export`, the remaining `/settings` items, `weekly_report`, `backup`) are implemented, so the MVP is complete; check SPEC.md §15 for decisions already taken during implementation.
+CatCash is a Telegram bot for personal and family budgeting (Russian-language UI). **`SPEC.md` is the source of truth** (written in Russian). Implementation proceeds by the stages in SPEC.md §14 (MVP = stages 1–5); a stage is done only when its acceptance criteria are met and tests pass. Stages 1 (skeleton, schema, `/start` onboarding, family spaces), 2 (Gemini parsing, expense/income records, cards, edits, `llm_retry`) 3 (FX rates, conversion, `/currency`, base-currency change in `/settings`) 4 (budget template, allocations, extra balance, alerts, `period_roll`, `/budget`) 5 (free-text questions, `/report`, `/last`, `/family`, `/export`, the remaining `/settings` items, `weekly_report`, `backup`) and 6 (income categories, splitter agent, voice messages, forecast and pace alerts, month comparison; design in SPEC.md §14.1) are implemented; check SPEC.md §15 for decisions already taken during implementation.
 
 Rules from SPEC.md §0 that govern all work:
 - Anything not described in SPEC.md is out of scope — do not add features. If a decision is unavoidable, pick the simplest option and record it with a date in SPEC.md §15 ("Журнал решений").
@@ -24,10 +24,20 @@ Dependencies are managed with uv (`uv.lock`); run tools via `uv run` or `.venv/b
 - Single test: `uv run pytest tests/unit/test_timeutil.py::test_period_bounds`
 - Golden LLM tests against real Gemini (manual only, excluded by default via `addopts`): `uv run pytest -m llm`. They use the key from `.env`. The free tier has a per-minute limit, so the suite sleeps between tests and takes about 1.5 minutes.
 - New migration: `uv run alembic revision --autogenerate -m "..."`, then review it (autogenerate puts the circular `users.personal_space_id` FK inline; it must stay a separate `create_foreign_key` step) and confirm with `uv run alembic check`
+- Migrations must also pass `tests/integration/test_migrations_data.py`: it seeds realistic data at the first revision, upgrades one revision at a time checking that no rows are lost, checks the data at head, then downgrades and upgrades again. An empty database does not catch data bugs (an income backfill once crashed prod). If a migration touches a table or case that `SEED` does not cover, extend `SEED` and the head assertions.
 
 Integration tests use `TEST_DATABASE_URL`, read from the environment, then `.env`, then the default `postgresql+asyncpg://localhost/catcash_test`. The current setup points `.env` at a `catcash_test` database on the server Postgres through the SSH tunnel. The session fixture drops and recreates the `public` schema (it refuses unless the database name ends in `_test`) and runs Alembic migrations. Each test then truncates all tables, and all tests share one connection pool. Over the tunnel the full suite takes a few minutes, so run single files while iterating.
 
 Config is via `.env` (pydantic-settings); see SPEC.md §5 for variables. `DB_SCHEMA` puts all bot tables (and `alembic_version`) into one Postgres schema through the asyncpg `search_path`. ORM models stay schema-unqualified, so never hardcode `public`. The schema must already exist (SPEC.md §11). Gemini model names are changed only through `.env`.
+
+## Environments and deploy
+
+- **Prod:** the bot runs on the server as the Dockge stack `/opt/stacks/catcash` (bot-only `docker-compose.yml` on `backend_net`, database `catcash` on the shared `postgres` container). The server `.env` is separate and is never overwritten by deploys.
+- **Dev:** the local `.env` holds a separate dev bot token and points `DATABASE_URL` at `catcash_dev` on the same Postgres through the SSH tunnel (`ssh -L 5432:localhost:5432 root@204.168.240.173`; the local Homebrew Postgres must be stopped to free port 5432). Never point the local `.env` at the prod `catcash` database: users and personal spaces are keyed by Telegram user id, so a dev bot would write into real budgets, and dev migrations would break prod.
+- **Tests:** `TEST_DATABASE_URL` points at `catcash_test`, which is recreated on every run.
+- **Deploy** a commit (migrations run on container start):
+  `git archive --format=tar HEAD | ssh root@204.168.240.173 'tar -x -C /opt/stacks/catcash'`, then
+  `ssh root@204.168.240.173 'cd /opt/stacks/catcash && docker compose up -d --build'`.
 
 ## Architecture
 

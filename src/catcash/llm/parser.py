@@ -6,8 +6,14 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
 from catcash.llm import prompts
-from catcash.llm.client import LLMClient, LLMResponse
-from catcash.llm.schemas import ParsedMessage, response_schema
+from catcash.llm.client import Audio, LLMClient, LLMResponse
+from catcash.llm.schemas import (
+    MAX_SPLIT_RECORDS,
+    ParsedMessage,
+    SplitMessage,
+    response_schema,
+    split_schema,
+)
 
 MAX_TEXT_LENGTH = 500
 MAX_AMOUNT = Decimal("10000000")
@@ -31,6 +37,8 @@ class ParseContext:
     base_currency: str
     categories: list[str]  # активные категории спейса, по порядку
     default_category: str  # «Другое»
+    income_categories: list[str] = field(default_factory=list)  # этап 6
+    default_income_category: str | None = None  # «Прочие доходы»
     members: list[str] = field(default_factory=list)
     supported_currencies: frozenset[str] = frozenset()  # валюты последней загрузки курсов
 
@@ -40,6 +48,7 @@ class Outcome:
     kind: OutcomeKind
     parsed: ParsedMessage
     reply: str | None = None  # текст переспроса для unclear / multiple
+    parts: tuple["Outcome", ...] = ()  # kind == "multiple": записи от агента-делителя
 
 
 def _unclear(parsed: ParsedMessage, reply: str) -> Outcome:
@@ -65,7 +74,10 @@ def postprocess(parsed: ParsedMessage, ctx: ParseContext) -> Outcome:
             if parsed.amount is not None
             else None,
             "currency": parsed.currency.strip().upper() if parsed.currency else None,
-            "category": _match_category(parsed.category, ctx.categories),
+            "category": _match_category(
+                parsed.category,
+                ctx.income_categories if parsed.intent == "income" else ctx.categories,
+            ),
             "note": (parsed.note or "").strip() or None,
         }
     )
@@ -84,8 +96,8 @@ def postprocess(parsed: ParsedMessage, ctx: ParseContext) -> Outcome:
 
     if parsed.intent == "expense" and parsed.category is None:
         parsed = parsed.model_copy(update={"category": ctx.default_category})
-    if parsed.intent == "income":
-        parsed = parsed.model_copy(update={"category": None})
+    if parsed.intent == "income" and parsed.category is None:
+        parsed = parsed.model_copy(update={"category": ctx.default_income_category})
     if parsed.intent == "allocate" and parsed.category is None:
         return _unclear(parsed, WHICH_CATEGORY)
 
@@ -126,9 +138,10 @@ async def parse_message(
             base_currency=ctx.base_currency,
             categories=ctx.categories,
             members=ctx.members,
+            income_categories=ctx.income_categories,
         ),
         user_text=text,
-        schema=response_schema(ctx.categories, ctx.members),
+        schema=response_schema(ctx.categories + ctx.income_categories, ctx.members),
         validate=_validate,
     )
     return postprocess(response.value, ctx), response
@@ -146,10 +159,68 @@ async def parse_correction(
             base_currency=ctx.base_currency,
             categories=ctx.categories,
             members=ctx.members,
+            income_categories=ctx.income_categories,
             record=record,
         ),
         user_text=text,
-        schema=response_schema(ctx.categories, ctx.members),
+        schema=response_schema(ctx.categories + ctx.income_categories, ctx.members),
         validate=_validate,
+    )
+    return postprocess(response.value, ctx), response
+
+
+def _validate_split(data: dict[str, Any]) -> SplitMessage:
+    return SplitMessage.model_validate(data)
+
+
+async def split_message(
+    client: LLMClient, model: str, ctx: ParseContext, text: str, parsed: ParsedMessage
+) -> tuple[Outcome, LLMResponse[SplitMessage]]:
+    """Агент-делитель: несколько записей в одном сообщении (SPEC 14.1).
+
+    Каждая запись проходит пост-обработку 7.4 отдельно; итог — Outcome("multiple", parts=...).
+    """
+    response = await client.generate_json(
+        model=model,
+        system=prompts.split_instruction(
+            today=ctx.today,
+            tz=ctx.timezone,
+            base_currency=ctx.base_currency,
+            categories=ctx.categories,
+            members=ctx.members,
+            income_categories=ctx.income_categories,
+        ),
+        user_text=text,
+        schema=split_schema(ctx.categories + ctx.income_categories, ctx.members),
+        validate=_validate_split,
+    )
+    parts = tuple(
+        postprocess(record.as_parsed(), ctx)
+        for record in response.value.records[:MAX_SPLIT_RECORDS]
+    )
+    return Outcome("multiple", parsed, MULTIPLE if not parts else None, parts), response
+
+
+async def parse_voice(
+    client: LLMClient, model: str, ctx: ParseContext, audio: Audio
+) -> tuple[Outcome, LLMResponse[ParsedMessage]]:
+    """Голосовое: тот же разбор, аудио — во вложении, в ответе ещё и transcript."""
+    system = prompts.system_instruction(
+        today=ctx.today,
+        tz=ctx.timezone,
+        base_currency=ctx.base_currency,
+        categories=ctx.categories,
+        members=ctx.members,
+        income_categories=ctx.income_categories,
+    )
+    response = await client.generate_json(
+        model=model,
+        system=prompts.VOICE_TASK + "\n\n" + system,
+        user_text=prompts.VOICE_USER_TEXT,
+        schema=response_schema(
+            ctx.categories + ctx.income_categories, ctx.members, transcript=True
+        ),
+        validate=_validate,
+        audio=audio,
     )
     return postprocess(response.value, ctx), response

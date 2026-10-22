@@ -7,15 +7,18 @@ import pytest
 
 from catcash.llm import parser
 from catcash.llm.schemas import ParsedMessage, response_schema
-from catcash.services.spaces import DEFAULT_CATEGORIES
+from catcash.services.spaces import DEFAULT_CATEGORIES, DEFAULT_INCOME_CATEGORIES
 
 CATEGORIES = [name for _, name, _ in DEFAULT_CATEGORIES]
+INCOME = [name for _, name, _ in DEFAULT_INCOME_CATEGORIES]
 CTX = parser.ParseContext(
     today=date(2026, 10, 21),
     timezone="Europe/Moscow",
     base_currency="RUB",
     categories=CATEGORIES,
     default_category="Другое",
+    income_categories=INCOME,
+    default_income_category="Прочие доходы",
 )
 
 
@@ -34,9 +37,12 @@ GOLDEN = [
                                       note="пятёрочка", date="2026-10-16"),
      ("record", Decimal("2400.00"), None, "Продукты", date(2026, 10, 16))),
     ("+50000", dict(intent="income", amount=50000),
-     ("record", Decimal("50000.00"), None, None, None)),
-    ("вернули долг 2000", dict(intent="income", amount=2000, note="возврат долга"),
-     ("record", Decimal("2000.00"), None, None, None)),
+     ("record", Decimal("50000.00"), None, "Прочие доходы", None)),
+    ("+50000 зарплата", dict(intent="income", amount=50000, category="Зарплата"),
+     ("record", Decimal("50000.00"), None, "Зарплата", None)),
+    ("вернули долг 2000", dict(intent="income", amount=2000, category="Возвраты",
+                                note="возврат долга"),
+     ("record", Decimal("2000.00"), None, "Возвраты", None)),
     ("+2000 еда", dict(intent="allocate", amount=2000, category="Продукты"),
      ("allocation", Decimal("2000.00"), None, "Продукты", None)),
     ("кофе", dict(intent="unclear", clarification="Сколько стоил кофе?"),
@@ -90,9 +96,13 @@ def test_category_matched_case_insensitively():
     assert outcome.parsed.category == "Транспорт"
 
 
-def test_income_has_no_category():
+def test_income_category_must_be_income_kind():
+    # расходная категория у дохода — заменяется доходной по умолчанию
     outcome = parser.postprocess(parsed(intent="income", amount=100, category="Дом"), CTX)
-    assert (outcome.kind, outcome.parsed.category) == ("record", None)
+    assert (outcome.kind, outcome.parsed.category) == ("record", "Прочие доходы")
+    # и наоборот: доходная у расхода — «Другое»
+    outcome = parser.postprocess(parsed(intent="expense", amount=100, category="Зарплата"), CTX)
+    assert outcome.parsed.category == "Другое"
 
 
 def test_allocate_without_category():
@@ -126,7 +136,7 @@ def test_dates_in_future_and_older_than_a_year():
 
 
 def test_response_schema_has_category_enum():
-    schema = response_schema(CATEGORIES, ["Герман"])
+    schema = response_schema(CATEGORIES + INCOME, ["Герман"])
     category = schema["properties"]["category"]["anyOf"][0]
-    assert category["enum"] == CATEGORIES
+    assert category["enum"] == CATEGORIES + INCOME
     assert set(schema["required"]) == set(schema["properties"])

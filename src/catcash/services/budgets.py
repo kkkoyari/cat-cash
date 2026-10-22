@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -241,3 +241,23 @@ async def roll_period(session: AsyncSession, space: Space, now: datetime) -> Rol
         next_budget=sum((_dec(v) for v in limits.values()), Decimal(0)),
         extra_balance=await extra_balance(session, space.id),
     )
+
+
+# --- прогноз на конец периода (SPEC 14.1) ---
+
+FORECAST_MIN_DAYS = 3
+
+
+def forecast_factor(period: BudgetPeriod, tz: str, now: datetime) -> Decimal | None:
+    """Во сколько раз вырастут траты к концу периода при текущем темпе: дни периода / прошедшие.
+
+    None — рано (меньше трёх местных дней) или период уже не текущий.
+    """
+    if not period.period_start <= now < period.period_end:
+        return None
+    first = timeutil.local_date(period.period_start, tz)
+    last = timeutil.local_date(period.period_end - timedelta(seconds=1), tz)
+    elapsed = (timeutil.local_date(now, tz) - first).days + 1
+    if elapsed < FORECAST_MIN_DAYS:
+        return None
+    return Decimal((last - first).days + 1) / Decimal(elapsed)

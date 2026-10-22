@@ -75,7 +75,6 @@ PARSE_FAILED = "Не получилось разобрать, отправьте
 CORRECTION_FAILED = "Не получилось разобрать исправление — попробуйте ещё раз."
 TYPE_CHANGE = "Тип записи менять нельзя. Удалите эту запись кнопкой «🗑 Удалить» и пришлите новую."
 QUESTION_UNCLEAR = "Не понял вопрос. Спросите, например: «сколько я потратил на такси в сентябре?»"
-INCOME_EDIT_HINT = "Ответьте на это сообщение исправлением, например: не 50000, а 55000"
 ALREADY_DELETED = "Запись уже удалена"
 BTN_EDIT = "✏ Исправить"
 BTN_DELETE = "🗑 Удалить"
@@ -191,7 +190,8 @@ BTN_MONTH_DAY = "📅 День начала месяца"
 BTN_CATEGORIES = "🗂 Категории"
 BTN_ALERTS = "🔔 Алерты"
 BTN_WEEKLY = "🗓 Еженедельный отчёт"
-BTN_ADD = "➕ Добавить"
+BTN_ADD = "➕ Категория расходов"
+BTN_ADD_INCOME = "➕ Категория доходов"
 BTN_RENAME = "✏ Переименовать"
 BTN_ARCHIVE = "🗄 В архив"
 BTN_BACK = "↩ Назад"
@@ -211,10 +211,11 @@ def month_day_set(day: int) -> str:
     return f"День начала месяца: {day}. {FROM_NEXT_PERIOD}"
 
 
-def categories_list(lines: list[str], archived: int) -> str:
-    text = "Категории:\n" + "\n".join(lines)
+def categories_list(expense: list[str], income: list[str], archived: int) -> str:
+    text = "Категории расходов:\n" + "\n".join(expense)
+    text += "\n\nКатегории доходов:\n" + "\n".join(income)
     if archived:
-        text += f"\nВ архиве: {archived}"
+        text += f"\n\nВ архиве: {archived}"
     return text
 
 
@@ -238,3 +239,18 @@ def alerts_set(values: list[int]) -> str:
 
 def weekly_set(enabled: bool) -> str:
     return "Еженедельный отчёт включён." if enabled else "Еженедельный отчёт выключен."
+
+
+def split_problem(note: str | None, amount, reason: str) -> str:
+    what = " ".join(str(x) for x in (note, amount) if x) or "запись"
+    return f"• {what}: {reason}"
+
+
+def split_not_saved(lines: list[str]) -> str:
+    return "Не записала:\n" + "\n".join(lines)
+
+
+VOICE_PLACEHOLDER = "🎤 голосовое"
+VOICE_TOO_LONG = "Голосовое длиннее минуты — запишите, пожалуйста, покороче."
+
+RATE_LIMITED = "Слишком много сообщений подряд — подождите минуту. Пока пропускаю их без записи."

@@ -125,7 +125,7 @@ async def test_question_list_count_and_empty(env):
     await env.feed(env.upd.message(HUMAN, "доходы списком"))
     lines = env.sent[-1].splitlines()
     assert lines[0].startswith("💰 Доходы за ")
-    assert lines[1] == f"сегодня · 💰 доход · 50{NBSP}000 RUB · «зарплата» — Герман"
+    assert lines[1] == f"сегодня · 💰 Прочие доходы · 50{NBSP}000 RUB · «зарплата» — Герман"
 
     env.llm.answer("что на кино?", intent="question",
                    query={"metric": "count", "text": "кино"})  # fmt: skip
@@ -151,6 +151,7 @@ async def test_report_command(env):
     lines = env.sent[-1].splitlines()
     assert lines[1:] == [
         f"Доходы: 50{NBSP}000 RUB",
+        f"💰 Прочие доходы — 50{NBSP}000 (100%)",
         f"Расходы: 40{NBSP}000 RUB",
         f"🛒 Продукты — 30{NBSP}000 (75%)",
         f"🚕 Транспорт — 10{NBSP}000 (25%)",
@@ -301,3 +302,25 @@ async def test_backup_creates_dump_and_rotates(tmp_path, migrated_db):
     with gzip.open(target, "rt") as dump:
         assert "CREATE TABLE public.transactions" in dump.read()
     assert not old.exists() and fresh.exists()
+
+
+async def test_report_compares_with_previous_month(env):
+    space = await env.onboard()
+    await env.add(space.id, HUMAN, "expense", 1000, LAST_MONTH_DAY, category="Продукты")
+    await env.add(space.id, HUMAN, "expense", 1500, TODAY, category="Продукты")
+    await env.feed(env.upd.message(HUMAN, "/report"))
+    lines = env.sent[-1].splitlines()
+    assert f"🛒 Продукты — 1{NBSP}500 (100%, +50%)" in lines
+    assert lines[-1] == f"К прошлому месяцу: расходы +50% (1{NBSP}000 → 1{NBSP}500)"
+
+
+async def test_settings_add_income_category(env):
+    await env.onboard()
+    await env.feed(env.upd.callback(HUMAN, SettingsCb(action="cat_add_income").pack()))
+    await env.feed(
+        env.upd.message(HUMAN, "🎓 Стипендия", reply_to_bot=env.bot.session.last_message_id)
+    )
+    category = await env.session.scalar(select(Category).where(Category.name == "Стипендия"))
+    assert category.kind == "income"
+    await env.feed(env.upd.callback(HUMAN, SettingsCb(action="cats").pack()))
+    assert "Категории доходов:" in env.sent[-1] and "🎓 Стипендия" in env.sent[-1]

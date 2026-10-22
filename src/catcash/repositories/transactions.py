@@ -44,16 +44,21 @@ async def get_by_bot_message(
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
-async def get_by_source(
+async def list_by_source(
     session: AsyncSession, space_id: int, chat_id: int, message_id: int
-) -> Transaction | None:
-    stmt = select(Transaction).where(
-        Transaction.space_id == space_id,
-        Transaction.source_chat_id == chat_id,
-        Transaction.source_message_id == message_id,
-        Transaction.deleted_at.is_(None),
+) -> list[Transaction]:
+    """Живые записи из одного исходного сообщения (их несколько, если сработал делитель)."""
+    stmt = (
+        select(Transaction)
+        .where(
+            Transaction.space_id == space_id,
+            Transaction.source_chat_id == chat_id,
+            Transaction.source_message_id == message_id,
+            Transaction.deleted_at.is_(None),
+        )
+        .order_by(Transaction.id)
     )
-    return (await session.execute(stmt)).scalar_one_or_none()
+    return list((await session.execute(stmt)).scalars())
 
 
 async def update_fields(session: AsyncSession, space_id: int, tx_id: int, **values: Any) -> None:

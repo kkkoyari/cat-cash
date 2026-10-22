@@ -65,7 +65,7 @@ def transaction_card(
         parts = [f"✅ {original}", category_label(category), note, day(local_day, today)]
     else:
         when = day(local_day, today) if local_day != today else None
-        parts = [f"💰 Доход {original}", note, when]
+        parts = [f"💰 Доход {original}", category_label(category), note, when]
     lines = [" · ".join(p for p in parts if p) + f" — {author}"]
     if tx.original_currency != base_currency:
         lines.append(f"   ≈ {money(tx.base_amount, base_currency)}")
@@ -139,12 +139,19 @@ def alert(
     suggestion: Decimal,
     extra_balance: Decimal,
     base_currency: str,
+    forecast: Decimal | None = None,
 ) -> str:
-    head = (
-        f"{category_label(category)}: потрачено {amount(spent)} из "
-        f"{money(budget, base_currency)} ({pct}%)."
-    )
-    head = f"🔴 Лимит превышен: {head}" if threshold >= 100 else f"⚠ {head}"
+    if forecast is not None:
+        head = (
+            f"📈 {category_label(category)}: при текущем темпе к концу месяца выйдет "
+            f"~{amount(round_hundreds(forecast))} из {money(budget, base_currency)}."
+        )
+    else:
+        head = (
+            f"{category_label(category)}: потрачено {amount(spent)} из "
+            f"{money(budget, base_currency)} ({pct}%)."
+        )
+        head = f"🔴 Лимит превышен: {head}" if threshold >= 100 else f"⚠ {head}"
     hint = (
         f"Можно добавить из экстра-баланса: «+{amount(suggestion)} {category.name.lower()}». "
         f"Экстра-баланс: {money(extra_balance, base_currency)}."
@@ -156,8 +163,19 @@ def _pct(part: Decimal, whole: Decimal) -> int:
     return int(part / whole * 100) if whole else 0
 
 
-def budget_report(summary, *, tz: str, base_currency: str, extra_balance: Decimal) -> str:
-    """/budget (SPEC 8.9). summary — services.budgets.PeriodSummary."""
+def round_hundreds(value: Decimal) -> Decimal:
+    return (value / 100).quantize(Decimal(1)) * 100
+
+
+def budget_report(
+    summary,
+    *,
+    tz: str,
+    base_currency: str,
+    extra_balance: Decimal,
+    forecast_factor: Decimal | None = None,
+) -> str:
+    """/budget (SPEC 8.9, прогноз — 14.1). summary — services.budgets.PeriodSummary."""
     month = period_month(summary.period, tz)
     title = f"{MONTHS_GENITIVE[month - 1]} ({period_range(summary.period, tz)})"
     total = summary.budget_total
@@ -166,6 +184,8 @@ def budget_report(summary, *, tz: str, base_currency: str, extra_balance: Decima
         lines.append(f"Бюджет {title}: {money(total, base_currency)}")
         for line in summary.lines:
             mark = " ⚠" if line.spent >= line.budget else ""
+            if not mark and forecast_factor and line.spent * forecast_factor > line.budget:
+                mark = f" 📈 ~{amount(round_hundreds(line.spent * forecast_factor))}"
             lines.append(
                 f"{category_label(line.category)}: {amount(line.budget)} · "
                 f"{_pct(line.budget, total)}% · потрачено {amount(line.spent)} "
@@ -185,6 +205,9 @@ def budget_report(summary, *, tz: str, base_currency: str, extra_balance: Decima
         for line in summary.unbudgeted:
             lines.append(f"{category_label(line.category)}: {amount(line.spent)}")
         lines.append(f"Итого потрачено: {money(summary.spent_total, base_currency)}")
+    if forecast_factor and summary.spent_total > 0:
+        projected = round_hundreds(summary.spent_total * forecast_factor)
+        lines.append(f"Прогноз на конец месяца: ~{money(projected, base_currency)}")
     lines.append(f"Экстра-баланс: {money(extra_balance, base_currency)}")
     if total <= 0:
         lines.append("Задать бюджет по категориям — /settings → Бюджет.")
@@ -310,12 +333,49 @@ def report(rep, *, base_currency: str, today: date, title: str = "📊 Отчё�
     """/report (SPEC 8.9). rep — services.reports.Report."""
     lines = [f"{title} {period_label(rep.period, today)} ({_range(rep.period)})"]
     lines.append(f"Доходы: {money(rep.income, base_currency)}")
+    for category, total in rep.income_by_category:
+        lines.append(f"{category_label(category)} — {amount(total)} ({_pct(total, rep.income)}%)")
     lines.append(f"Расходы: {money(rep.expense, base_currency)}")
+    before = {c.id: total for c, total in rep.previous.by_category} if rep.previous else {}
     for category, total in rep.by_category:
-        lines.append(f"{category_label(category)} — {amount(total)} ({_pct(total, rep.expense)}%)")
+        change = _change(before.get(category.id), total)
+        suffix = f", {change}" if change else ""
+        lines.append(
+            f"{category_label(category)} — {amount(total)} ({_pct(total, rep.expense)}%{suffix})"
+        )
     if rep.by_member:
         members = " · ".join(f"{user.first_name} {amount(total)}" for user, total in rep.by_member)
         lines.append(f"По участникам: {members}")
     sign = "+" if rep.net > 0 else ""
     lines.append(f"Итог: {sign}{money(rep.net, base_currency)}")
+    if rep.previous is not None:
+        lines.append(_comparison(rep, base_currency))
     return "\n".join(lines)
+
+
+def _change(before: Decimal | None, now: Decimal) -> str | None:
+    """«+12 %» / «−5 %»; None — сравнивать не с чем."""
+    if not before:
+        return None
+    pct = round((now - before) / before * 100)
+    return f"{'+' if pct > 0 else '−' if pct < 0 else '±'}{abs(pct)}%"
+
+
+def _comparison(rep, base_currency: str) -> str:
+    """«К прошлому месяцу: расходы +12% (46 600 → 52 200), доходы −5%» (SPEC 14.1)."""
+    prev = rep.previous
+    days = (rep.period.last_day - rep.period.first_day).days + 1
+    if rep.period.month is not None:
+        label = "К прошлому месяцу"
+    elif days == 7:
+        label = "К прошлой неделе"
+    else:
+        label = f"К предыдущим {days} дн."
+    parts = []
+    expense = _change(prev.expense, rep.expense)
+    if expense:
+        parts.append(f"расходы {expense} ({amount(prev.expense)} → {amount(rep.expense)})")
+    income = _change(prev.income, rep.income)
+    if income:
+        parts.append(f"доходы {income}")
+    return f"{label}: " + (", ".join(parts) if parts else "без изменений")

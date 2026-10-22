@@ -37,8 +37,11 @@ async def test_personal_space_created_once(session):
         )
     ).all()
     assert cats[0].name == "Продукты"
-    assert len(cats) == 9
-    assert [c.name for c in cats if c.is_default] == ["Другое"]
+    assert [c.kind for c in cats].count("expense") == 9
+    assert [c.name for c in cats if c.kind == "income"] == [
+        "Зарплата", "Подработка", "Возвраты", "Проценты и кэшбэк", "Прочие доходы",
+    ]  # fmt: skip
+    assert [c.name for c in cats if c.is_default] == ["Другое", "Прочие доходы"]
 
     thresholds = await session.scalars(
         select(AlertRule.threshold_pct).where(AlertRule.space_id == space.id)

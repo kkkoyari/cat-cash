@@ -133,7 +133,8 @@ async def answer_query(
         first = query.date_from or date(2000, 1, 1)
         period = days_period(first, query.date_to or today, space.timezone)
 
-    tx_type = query.type or "EXPENSE"
+    # без явного типа: по категории (доходная — доходы), иначе расходы
+    tx_type = query.type or ("INCOME" if category and category.kind == "income" else "EXPENSE")
     filters = Filters(
         start=period.start,
         end=period.end,
@@ -159,32 +160,46 @@ class Report:
     period: Period
     income: Decimal
     expense: Decimal
-    by_category: list[tuple[Category, Decimal]]  # по убыванию
+    by_category: list[tuple[Category, Decimal]]  # расходы, по убыванию
+    income_by_category: list[tuple[Category, Decimal]]
     by_member: list[tuple[User, Decimal]]  # только для семьи
+    previous: "Report | None" = None  # тот же отчёт за предыдущий период (SPEC 14.1)
 
     @property
     def net(self) -> Decimal:
         return self.income - self.expense
 
 
-async def build_report(session: AsyncSession, space: Space, period: Period) -> Report:
+def previous_period(space: Space, period: Period) -> Period:
+    """Месяц — прошлый бюджетный месяц; любой другой интервал — столько же дней перед ним."""
+    if period.month is not None:
+        return budget_month(space, period.first_day - timedelta(days=1))
+    days = (period.last_day - period.first_day).days + 1
+    return days_period(
+        period.first_day - timedelta(days=days),
+        period.first_day - timedelta(days=1),
+        space.timezone,
+    )
+
+
+async def build_report(
+    session: AsyncSession, space: Space, period: Period, compare: bool = True
+) -> Report:
+    """Отчёт за период; compare — с тем же отчётом за предыдущий период."""
     expenses = Filters(start=period.start, end=period.end, type="EXPENSE")
     income, _ = await transactions_repo.aggregate(
         session, space.id, Filters(start=period.start, end=period.end, type="INCOME")
     )
     expense, _ = await transactions_repo.aggregate(session, space.id, expenses)
     categories = {c.id: c for c in await categories_repo.list_all(session, space.id)}
-    by_category = sorted(
-        (
-            (categories[cid], Decimal(total))
-            for cid, total in (
-                await transactions_repo.totals_by(session, space.id, expenses, "category_id")
-            ).items()
-            if cid in categories
-        ),
-        key=lambda item: item[1],
-        reverse=True,
-    )
+
+    async def split(filters: Filters) -> list[tuple[Category, Decimal]]:
+        totals = await transactions_repo.totals_by(session, space.id, filters, "category_id")
+        items = [(categories[cid], Decimal(t)) for cid, t in totals.items() if cid in categories]
+        return sorted(items, key=lambda item: item[1], reverse=True)
+
+    by_category = await split(expenses)
+    income_by_category = await split(Filters(start=period.start, end=period.end, type="INCOME"))
     by_member: list[tuple[User, Decimal]] = []
     if space.type == "family":
         totals = await transactions_repo.totals_by(session, space.id, expenses, "user_id")
@@ -193,7 +208,14 @@ async def build_report(session: AsyncSession, space: Space, period: Period) -> R
             user = members.get(user_id) or await session.get(User, user_id)
             if user is not None:
                 by_member.append((user, Decimal(total)))
-    return Report(period, Decimal(income), Decimal(expense), by_category, by_member)
+    report = Report(
+        period, Decimal(income), Decimal(expense), by_category, income_by_category, by_member
+    )
+    if compare:
+        previous = await build_report(session, space, previous_period(space, period), False)
+        if previous.income or previous.expense:
+            report.previous = previous
+    return report
 
 
 # --- /export ---

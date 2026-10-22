@@ -115,6 +115,7 @@ def settings_month_days() -> InlineKeyboardMarkup:
 def settings_categories() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text=texts.BTN_ADD, callback_data=SettingsCb(action="cat_add"))
+    builder.button(text=texts.BTN_ADD_INCOME, callback_data=SettingsCb(action="cat_add_income"))
     builder.button(text=texts.BTN_RENAME, callback_data=SettingsCb(action="cat_ren"))
     builder.button(text=texts.BTN_ARCHIVE, callback_data=SettingsCb(action="cat_arch"))
     _back(builder)
