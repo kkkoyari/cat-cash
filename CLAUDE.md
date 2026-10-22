@@ -30,14 +30,26 @@ Integration tests use `TEST_DATABASE_URL`, read from the environment, then `.env
 
 Config is via `.env` (pydantic-settings); see SPEC.md §5 for variables. `DB_SCHEMA` puts all bot tables (and `alembic_version`) into one Postgres schema through the asyncpg `search_path`. ORM models stay schema-unqualified, so never hardcode `public`. The schema must already exist (SPEC.md §11). Gemini model names are changed only through `.env`.
 
+## Team & Production Rules
+
+Two developers work on this repository. These rules are mandatory for humans and for Claude alike.
+
+1. **`main` is the single source of truth and must always work.** Direct pushes to `main` are forbidden; force-pushing `main` is forbidden without exception. Changes reach `main` only through a merged pull request.
+2. **Every task starts from a fresh `main`:** `git checkout main && git pull origin main`, then a short-lived branch from it: `feat/...`, `fix/...`, `docs/...` or `chore/...`. One task per branch; delete the branch (remote and local) after the merge.
+3. **Full cycle of a task:** branch from fresh `main` → code + tests → push the branch → pull request → check for conflicts with `main` (merge or rebase the current `main` into the branch, resolve, rerun the tests) → merge into `main` → delete the branch.
+4. **Migrations:** an Alembic migration is merged only if `tests/integration/test_migrations_data.py` passes — it runs every revision on a database pre-filled with incomes and expenses, never on an empty one. If a migration touches data that `SEED` does not cover, extend `SEED` and the head assertions in the same PR.
+5. **Production is deployed only from `main`, only after the merge, and only through Git.** Deploying a working branch is forbidden. Copying files to the server bypassing Git (`scp`, `rsync`, `git archive | ssh tar`) is forbidden. The server stack `/opt/stacks/catcash` is a clean clone of `main` with a read-only deploy key (`github-catcash` in `/root/.ssh/config`); nobody edits tracked files there.
+6. **Deploy procedure:** `ssh root@204.168.240.173 'cd /opt/stacks/catcash && ./scripts/deploy.sh'`. The script refuses to run unless the server is on a clean `main`; it then backs up the database (`/backups/predeploy-<old sha>.sql.gz`), runs `git pull --ff-only origin main`, rebuilds, tags the image `catcash-bot:<sha>`, restarts the container (migrations run on start) and checks that the container runs that image without restarts.
+7. **`.env` is the only file edited on the server** (it is not in Git). Before changing it, copy it to `/root/catcash-env-backups/`; every new variable goes into `.env.example` through a PR.
+8. **Rollback** goes through Git too: revert the change in a PR, merge, deploy. If a migration damaged data, restore the database from the matching `/backups/predeploy-<sha>.sql.gz` before redeploying.
+9. **Claude** follows the same rules: it never pushes to `main`, never deploys from a branch or by copying files, and asks before every production deploy.
+
 ## Environments and deploy
 
 - **Prod:** the bot runs on the server as the Dockge stack `/opt/stacks/catcash` (bot-only `docker-compose.yml` on `backend_net`, database `catcash` on the shared `postgres` container). The server `.env` is separate and is never overwritten by deploys.
 - **Dev:** the local `.env` holds a separate dev bot token and points `DATABASE_URL` at `catcash_dev` on the same Postgres through the SSH tunnel (`ssh -L 5432:localhost:5432 root@204.168.240.173`; the local Homebrew Postgres must be stopped to free port 5432). Never point the local `.env` at the prod `catcash` database: users and personal spaces are keyed by Telegram user id, so a dev bot would write into real budgets, and dev migrations would break prod.
 - **Tests:** `TEST_DATABASE_URL` points at `catcash_test`, which is recreated on every run.
-- **Deploy** a commit (migrations run on container start):
-  `git archive --format=tar HEAD | ssh root@204.168.240.173 'tar -x -C /opt/stacks/catcash'`, then
-  `ssh root@204.168.240.173 'cd /opt/stacks/catcash && docker compose up -d --build'`.
+- **Deploy:** only via `scripts/deploy.sh` on the server, after a merge into `main` — see Team & Production Rules below.
 
 ## Architecture
 
