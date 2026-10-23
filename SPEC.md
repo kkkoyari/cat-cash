@@ -176,6 +176,7 @@ CREATE TABLE space_members (
   left_at         timestamptz,
   PRIMARY KEY (space_id, user_id)
 );
+CREATE INDEX ON space_members (user_id);                                   -- /family: семьи пользователя
 
 CREATE TABLE categories (
   id           bigint PRIMARY KEY,
@@ -208,6 +209,7 @@ CREATE TABLE inbound_messages (
   updated_at       timestamptz NOT NULL DEFAULT now(),
   UNIQUE (chat_id, message_id)
 );
+CREATE INDEX ON inbound_messages (id) WHERE status = 'pending';            -- очередь llm_retry
 
 CREATE TABLE transactions (
   id                  bigint PRIMARY KEY,
@@ -236,6 +238,9 @@ CREATE TABLE transactions (
 );
 CREATE INDEX ON transactions (space_id, spent_at) WHERE deleted_at IS NULL;
 CREATE INDEX ON transactions (space_id, category_id, spent_at) WHERE deleted_at IS NULL;
+CREATE INDEX ON transactions (source_chat_id, source_message_id) WHERE deleted_at IS NULL;  -- записи сообщения
+CREATE INDEX ON transactions (source_chat_id, bot_message_id) WHERE deleted_at IS NULL;     -- правка reply-ем
+CREATE INDEX ON transactions (space_id, created_at, id) WHERE deleted_at IS NULL;          -- /last
 
 CREATE TABLE budget_defaults (            -- шаблон из /settings
   space_id     bigint NOT NULL REFERENCES spaces(id),
@@ -282,6 +287,10 @@ CREATE TABLE budget_allocations (       -- «+2000 еда»
   created_at          timestamptz NOT NULL DEFAULT now(),
   deleted_at          timestamptz
 );
+CREATE INDEX ON budget_allocations (source_chat_id, source_message_id) WHERE deleted_at IS NULL;
+CREATE INDEX ON budget_allocations (source_chat_id, bot_message_id) WHERE deleted_at IS NULL;
+CREATE INDEX ON budget_allocations (budget_period_id) WHERE deleted_at IS NULL;  -- добавки периода (6.1)
+CREATE INDEX ON budget_allocations (space_id, created_at, id) WHERE deleted_at IS NULL;
 
 CREATE TABLE alert_rules (
   id             bigint PRIMARY KEY,
@@ -831,3 +840,4 @@ LLM-клиент — за интерфейсом; в тестах подменя
 - 2026-10-22. Защита от спама: не больше `RATE_LIMIT_MESSAGES` сообщений на разбор от человека за `RATE_LIMIT_WINDOW_SECONDS` (общий счётчик на все его чаты; новые, голосовые, отредактированные и правки reply-ем). Лишние отбрасываются до вызова LLM и не записываются в `inbound_messages`; на первое лишнее в окне — одно предупреждение, дальше молча. Счётчики в памяти процесса (Redis не используем), после рестарта обнуляются. Доразбор `llm_retry` лимитом не ограничен.
 - 2026-10-22. `gemini-3.5-flash-lite` на бесплатном тарифе перегружена (ответы 17–40 с и 503), а у `gemini-3.5-flash` бесплатный лимит — 20 запросов в сутки. Прод переведён на `gemini-3.1-flash-lite` (и для вопросов), `LLM_TIMEOUT_SECONDS` = 15: модель отвечает за 4–13 с, изредка 503 — их закрывает повтор и `llm_retry`. На эталонном наборе 3.1-lite слабее (12/17: чаще подставляет базовую валюту и путает даты). Для автотестов с реальным Gemini локально используется отдельный API-ключ, чтобы не тратить лимиты прода.
 - 2026-10-22. Командная разработка (2 разработчика): изменения попадают в `main` только через Pull Request, деплой — только из `main` через Git на сервере (`scripts/deploy.sh`: бэкап БД, `git pull --ff-only`, пересборка, проверка). Папка стека на сервере — чистый клон `main` с read-only deploy key. Регламент — CLAUDE.md, «Team & Production Rules».
+- 2026-10-24. Индексы под рабочие запросы (миграция `adad688d43aa`), проверены `EXPLAIN` на 100 тыс. строк. Раньше полным просмотром таблицы шли: поиск записей и добавок одного сообщения (`list_by_source`, на каждом сообщении, правке и доразборе) — `(source_chat_id, source_message_id)`; поиск карточки при правке reply-ем — `(source_chat_id, bot_message_id)`; `/last` — `(space_id, created_at, id)`, обратный проход индекса; добавки периода для статуса бюджета, алертов и экстра-баланса — `budget_allocations (budget_period_id)`; очередь `llm_retry` — частичный `inbound_messages (id) WHERE status = 'pending'` (не растёт вместе с историей); `/family` — `space_members (user_id)`. Все индексы записей частичные (`deleted_at IS NULL`), как и прежние. Индексы на внешние ключи `user_id`, `category_id`, `inbound_message_id` не добавлены: пользователи, категории и входящие сообщения не удаляются (категории архивируются), а выборки по этим колонкам идут внутри спейса и периода по существующим индексам `(space_id, spent_at)` и `(space_id, category_id, spent_at)`.

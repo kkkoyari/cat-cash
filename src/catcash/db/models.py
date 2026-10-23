@@ -86,7 +86,11 @@ class Space(Base):
 
 class SpaceMember(Base):
     __tablename__ = "space_members"
-    __table_args__ = (CheckConstraint("role IN ('owner','member')", name="role"),)
+    __table_args__ = (
+        CheckConstraint("role IN ('owner','member')", name="role"),
+        # PK начинается с space_id; поиск семей пользователя (/family) идёт по user_id
+        Index("ix_space_members_user_id", "user_id"),
+    )
 
     space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), primary_key=True)
@@ -133,6 +137,12 @@ class InboundMessage(Base):
             name="result_kind",
         ),
         UniqueConstraint("chat_id", "message_id"),
+        # llm_retry: очередь pending без просмотра всей истории сообщений
+        Index(
+            "ix_inbound_messages_id_pending",
+            "id",
+            postgresql_where=sql_text("status = 'pending'"),
+        ),
     )
 
     id: Mapped[int] = _id()
@@ -174,6 +184,28 @@ class Transaction(Base):
             "space_id",
             "category_id",
             "spent_at",
+            postgresql_where=sql_text("deleted_at IS NULL"),
+        ),
+        # записи из одного сообщения — на каждом сообщении, правке и доразборе (pipeline)
+        Index(
+            "ix_transactions_source_chat_id_source_message_id",
+            "source_chat_id",
+            "source_message_id",
+            postgresql_where=sql_text("deleted_at IS NULL"),
+        ),
+        # карточка по ответу на неё (исправление реплаем)
+        Index(
+            "ix_transactions_source_chat_id_bot_message_id",
+            "source_chat_id",
+            "bot_message_id",
+            postgresql_where=sql_text("deleted_at IS NULL"),
+        ),
+        # /last: последние записи по времени создания (обратный проход индекса)
+        Index(
+            "ix_transactions_space_id_created_at",
+            "space_id",
+            "created_at",
+            "id",
             postgresql_where=sql_text("deleted_at IS NULL"),
         ),
     )
@@ -257,7 +289,36 @@ class BudgetLimit(Base):
 
 class BudgetAllocation(Base):
     __tablename__ = "budget_allocations"
-    __table_args__ = (CheckConstraint("original_amount > 0", name="original_amount_positive"),)
+    __table_args__ = (
+        CheckConstraint("original_amount > 0", name="original_amount_positive"),
+        # те же поиски, что у transactions: по исходному сообщению и по карточке
+        Index(
+            "ix_budget_allocations_source_chat_id_source_message_id",
+            "source_chat_id",
+            "source_message_id",
+            postgresql_where=sql_text("deleted_at IS NULL"),
+        ),
+        Index(
+            "ix_budget_allocations_source_chat_id_bot_message_id",
+            "source_chat_id",
+            "bot_message_id",
+            postgresql_where=sql_text("deleted_at IS NULL"),
+        ),
+        # добавки периода: статус бюджета, алерты, сверхостаток (SPEC 6.1)
+        Index(
+            "ix_budget_allocations_budget_period_id",
+            "budget_period_id",
+            postgresql_where=sql_text("deleted_at IS NULL"),
+        ),
+        # /last и сумма всех добавок спейса
+        Index(
+            "ix_budget_allocations_space_id_created_at",
+            "space_id",
+            "created_at",
+            "id",
+            postgresql_where=sql_text("deleted_at IS NULL"),
+        ),
+    )
 
     id: Mapped[int] = _id()
     space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), nullable=False)
