@@ -13,7 +13,7 @@ from aiogram import Bot
 from sqlalchemy import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from catcash.bot import formatting, pipeline
+from catcash.bot import formatting, pipeline, sending
 from catcash.repositories import inbound as inbound_repo
 from catcash.repositories import jobs as jobs_repo
 from catcash.repositories import spaces as spaces_repo
@@ -84,7 +84,7 @@ async def period_roll(bot: Bot, sessionmaker: async_sessionmaker[AsyncSession]) 
                 await session.commit()
             log.info("period closed", extra={"space_id": space_id})
             if chat_id is not None:
-                await bot.send_message(chat_id, text)
+                await sending.send_to_thread(bot, chat_id, spaces.thread_of(space), text)
         except Exception:
             log.exception("period_roll failed", extra={"space_id": space_id})
 
@@ -128,7 +128,7 @@ async def weekly_report(
                 chat_id = await spaces.chat_id_of(session, space)
                 await session.commit()
             if chat_id is not None:
-                await bot.send_message(chat_id, text)
+                await sending.send_to_thread(bot, chat_id, spaces.thread_of(space), text)
             log.info("weekly report sent", extra={"space_id": space_id})
         except Exception:
             log.exception("weekly_report failed", extra={"space_id": space_id})

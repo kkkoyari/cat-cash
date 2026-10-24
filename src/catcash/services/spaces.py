@@ -12,7 +12,7 @@ from catcash.repositories import categories as categories_repo
 from catcash.repositories import spaces as spaces_repo
 from catcash.repositories import transactions as transactions_repo
 from catcash.repositories import users as users_repo
-from catcash.services import budgets, timeutil
+from catcash.services import budgets, timeutil, topics
 
 PERSONAL_SPACE_NAME = "Личный"
 
@@ -181,6 +181,17 @@ async def chat_id_of(session: AsyncSession, space: Space) -> int | None:
         return space.telegram_chat_id
     owner = await users_repo.get(session, space.owner_user_id)
     return owner.telegram_user_id if owner else None
+
+
+def thread_of(space: Space) -> int | None:
+    """message_thread_id для сообщений бота в чат спейса: рабочий топик группы (SPEC 14.2)."""
+    return topics.send_thread(space.topic_id) if space.type == "family" else None
+
+
+async def set_topic(session: AsyncSession, space: Space, topic_id: int | None) -> None:
+    """Привязать рабочий топик (None — отвязать: в группе выключили топики)."""
+    await spaces_repo.update_space(session, space.id, topic_id=topic_id)
+    space.topic_id = topic_id
 
 
 # --- настройки спейса (/settings, SPEC 8.10) ---

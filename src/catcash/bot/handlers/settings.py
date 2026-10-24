@@ -9,7 +9,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.bot import formatting, keyboards, texts
+from catcash.bot import formatting, keyboards, sending, texts
 from catcash.bot.callback_data import SettingsCb
 from catcash.bot.filters import CURRENCY_RE, PendingInputFilter
 from catcash.db.models import PendingInput, Space, User
@@ -93,7 +93,9 @@ async def _ask(
     payload: dict[str, Any] | None = None,
 ) -> None:
     """Приглашение с ForceReply; ответ на него — и только он — считается вводом (pending_inputs)."""
-    sent = await bot.send_message(chat_id, prompt, reply_markup=keyboards.force_reply(placeholder))
+    sent = await sending.send(
+        bot, space, chat_id, prompt, reply_markup=keyboards.force_reply(placeholder)
+    )
     await pending_inputs.put(
         session,
         user_id=user.id,

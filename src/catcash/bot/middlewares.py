@@ -1,19 +1,23 @@
 """Middlewares: сессия БД на апдейт и контекст пользователя/спейса (SPEC 8.1)."""
 
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
 from aiogram import BaseMiddleware, Bot
 from aiogram.enums import ContentType
-from aiogram.types import Chat, Message, TelegramObject
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import CallbackQuery, Chat, Message, TelegramObject
 from aiogram.types import User as TgUser
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from catcash.bot import texts
+from catcash.bot import keyboards, texts
+from catcash.bot.callback_data import TopicCb
 from catcash.config import Settings
-from catcash.services import context
+from catcash.db.models import Space
+from catcash.services import context, spaces, topics
 from catcash.services.spaces import SpaceDefaults
 
 log = logging.getLogger(__name__)
@@ -43,6 +47,9 @@ SERVICE_CONTENT_TYPES = {
 }
 MIGRATION_CONTENT_TYPES = {ContentType.MIGRATE_TO_CHAT_ID, ContentType.MIGRATE_FROM_CHAT_ID}
 
+# Просьба выбрать топик — не чаще раза в 10 минут на группу, чтобы не спамить во все топики.
+TOPIC_ASK_INTERVAL_SECONDS = 600
+
 
 def defaults_from(settings: Settings) -> SpaceDefaults:
     return SpaceDefaults(settings.default_currency, settings.default_timezone)
@@ -50,6 +57,24 @@ def defaults_from(settings: Settings) -> SpaceDefaults:
 
 def to_telegram_user(user: TgUser) -> context.TelegramUser:
     return context.TelegramUser(user.id, user.first_name, user.username, user.language_code)
+
+
+def _event_message(event: TelegramObject) -> Message | None:
+    if isinstance(event, CallbackQuery):
+        return event.message if isinstance(event.message, Message) else None
+    return event if isinstance(event, Message) else None
+
+
+def _is_topic_control(event: TelegramObject, unbound: bool) -> bool:
+    """/set_topic и кнопка выбора топика работают из любого топика (так топик и меняют);
+    ссылка на топик — из любого, пока топик не выбран.
+    """
+    if isinstance(event, CallbackQuery):
+        return (event.data or "").split(":", 1)[0] == TopicCb.__prefix__
+    if not isinstance(event, Message) or not event.text:
+        return False
+    command = event.text.split(maxsplit=1)[0].split("@", 1)[0].lower()
+    return command == "/set_topic" or (unbound and topics.parse_link(event.text) is not None)
 
 
 class DbSessionMiddleware(BaseMiddleware):
@@ -68,6 +93,9 @@ class DbSessionMiddleware(BaseMiddleware):
 
 class ContextMiddleware(BaseMiddleware):
     """Для message / edited_message / callback_query кладёт в data `user` и `space`."""
+
+    def __init__(self) -> None:
+        self._topic_asked: dict[int, float] = {}  # chat_id → когда просили выбрать топик
 
     async def __call__(self, handler: Handler, event: TelegramObject, data: dict[str, Any]) -> Any:
         tg_user: TgUser | None = data.get("event_from_user")
@@ -99,10 +127,62 @@ class ContextMiddleware(BaseMiddleware):
         )
         if ctx is None:
             return None
+        bot: Bot = data["bot"]
+        message = _event_message(event)
+        thread = (
+            topics.thread_of_message(message.is_topic_message, message.message_thread_id)
+            if chat.is_forum and message is not None
+            else None
+        )
         if ctx.space_created and ctx.space is not None:
             log.info("family space created from message", extra={"space_id": ctx.space.id})
-            bot: Bot = data["bot"]
-            await bot.send_message(chat.id, texts.GROUP_WELCOME)
+            await bot.send_message(
+                chat.id, texts.GROUP_WELCOME, message_thread_id=topics.send_thread(thread)
+            )
+        if ctx.space is not None and ctx.space.type == "family":
+            if not await self._in_work_topic(event, chat, thread, ctx.space, session, bot):
+                return None
         data["user"] = ctx.user
         data["space"] = ctx.space
         return await handler(event, data)
+
+    async def _in_work_topic(
+        self,
+        event: TelegramObject,
+        chat: Chat,
+        thread: int | None,
+        space: Space,
+        session: AsyncSession,
+        bot: Bot,
+    ) -> bool:
+        """Группа с топиками: обрабатываем только рабочий топик, остальные молча игнорируем
+        (SPEC 14.2). В обычной группе — всё как раньше.
+        """
+        if not chat.is_forum:
+            if space.topic_id is not None:  # в группе выключили топики
+                await spaces.set_topic(session, space, None)
+                log.info("topics turned off, topic unbound", extra={"space_id": space.id})
+            return True
+        if space.topic_id is not None and thread == space.topic_id:
+            return True
+        if _is_topic_control(event, unbound=space.topic_id is None):
+            return True
+        if space.topic_id is None and thread is not None and isinstance(event, Message):
+            await self._ask_topic(bot, chat.id, thread)
+        return False
+
+    async def _ask_topic(self, bot: Bot, chat_id: int, thread: int) -> None:
+        now = time.monotonic()
+        last = self._topic_asked.get(chat_id)
+        if last is not None and now - last < TOPIC_ASK_INTERVAL_SECONDS:
+            return
+        self._topic_asked[chat_id] = now
+        try:
+            await bot.send_message(
+                chat_id,
+                texts.TOPIC_ASK,
+                message_thread_id=topics.send_thread(thread),
+                reply_markup=keyboards.topic_here(),
+            )
+        except TelegramAPIError:  # топик закрыт или у бота нет прав писать в него
+            log.info("topic ask not sent", extra={"chat_id": chat_id})

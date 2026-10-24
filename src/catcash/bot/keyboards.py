@@ -7,7 +7,14 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from catcash.bot import texts
-from catcash.bot.callback_data import AllocationCb, FamilyCb, OnboardingCb, SettingsCb, TxCb
+from catcash.bot.callback_data import (
+    AllocationCb,
+    FamilyCb,
+    OnboardingCb,
+    SettingsCb,
+    TopicCb,
+    TxCb,
+)
 from catcash.db.models import Category, Space
 from catcash.services import timeutil
 
@@ -166,4 +173,10 @@ def families(spaces: list[Space]) -> InlineKeyboardMarkup:
     for space in spaces:
         builder.button(text=space.name, callback_data=FamilyCb(space_id=space.id))
     builder.adjust(1)
+    return builder.as_markup()
+
+
+def topic_here() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text=texts.BTN_TOPIC_HERE, callback_data=TopicCb())
     return builder.as_markup()

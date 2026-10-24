@@ -8,7 +8,7 @@ from aiogram.enums import ChatMemberStatus
 from aiogram.types import ChatMemberUpdated, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.bot import texts
+from catcash.bot import keyboards, sending, texts
 from catcash.bot.middlewares import defaults_from, to_telegram_user
 from catcash.config import Settings
 from catcash.services import context, spaces
@@ -45,7 +45,12 @@ async def on_bot_membership(
         )
         log.info("bot added to group", extra={"space_id": space.id, "changed": changed})
         if changed:
-            await bot.send_message(event.chat.id, texts.GROUP_WELCOME)
+            await sending.send(bot, space, event.chat.id, texts.GROUP_WELCOME)
+            if event.chat.is_forum and space.topic_id is None:
+                # группа с топиками: где вести учёт (SPEC 14.2); сообщение — в General
+                await bot.send_message(
+                    event.chat.id, texts.TOPIC_ASK, reply_markup=keyboards.topic_here()
+                )
     elif was_present and not is_present:
         await spaces.archive_family_space(session, event.chat.id)
         log.info("bot removed from group", extra={"chat_id": event.chat.id})

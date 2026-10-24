@@ -34,3 +34,9 @@ class FamilyCb(CallbackData, prefix="fam"):
     """Выбор семейного спейса в /family (SPEC 8.9)."""
 
     space_id: int
+
+
+class TopicCb(CallbackData, prefix="tp"):
+    """Кнопка «Вести учёт в этом топике» (SPEC 14.2): топик берётся из сообщения с кнопкой."""
+
+    action: str = "here"
