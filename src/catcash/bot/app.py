@@ -11,6 +11,7 @@ from catcash.bot.handlers import (
     membership,
     messages,
     start,
+    topics,
 )
 from catcash.bot.handlers import settings as settings_handlers
 from catcash.bot.middlewares import ContextMiddleware, DbSessionMiddleware
@@ -34,11 +35,13 @@ def build_dispatcher(
     context = ContextMiddleware()
     for observer in (dp.message, dp.edited_message, dp.callback_query):
         observer.outer_middleware(context)
-    # Порядок важен: membership ловит служебные сообщения миграции; start — онбординг и ввод
+    # Порядок важен: membership ловит служебные сообщения миграции; topics — выбор топика
+    # (ссылку на топик messages принял бы за запись); start — онбординг и ввод
     # через pending_inputs (как и settings); edits — reply на карточку раньше, чем messages примет
     # его за запись.
     dp.include_routers(
         membership.create_router(),
+        topics.create_router(),
         start.create_router(),
         commands.create_router(),
         settings_handlers.create_router(),

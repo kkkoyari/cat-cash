@@ -7,6 +7,7 @@ from typing import Any
 
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import EditMessageText, GetFile, SendMessage, TelegramMethod
 from aiogram.types import (
     CallbackQuery,
@@ -29,8 +30,11 @@ class FakeSession(BaseSession):
         self._ids = itertools.count(1000)
         self.last_message_id = 0
         self.files: dict[str, bytes] = {}  # file_id → содержимое (голосовые)
+        self.missing_threads: set[int] = set()  # топики, которых «нет» в группе
 
     async def make_request(self, bot: Bot, method: TelegramMethod[Any], timeout: int | None = None):  # noqa: ASYNC109
+        if isinstance(method, SendMessage) and method.message_thread_id in self.missing_threads:
+            raise TelegramBadRequest(method, "Bad Request: message thread not found")
         self.requests.append(method)
         if isinstance(method, SendMessage | EditMessageText):
             chat_id = int(method.chat_id) if method.chat_id is not None else 0
@@ -130,7 +134,9 @@ class UpdateFactory:
         )
         return Update(update_id=next(self._update_ids), edited_message=msg)
 
-    def callback(self, user: User, data: str, *, chat: Chat | None = None) -> Update:
+    def callback(
+        self, user: User, data: str, *, chat: Chat | None = None, **message_fields: Any
+    ) -> Update:
         chat = chat or Chat(id=user.id, type="private", first_name=user.first_name)
         msg = Message(
             message_id=next(self._message_ids),
@@ -138,6 +144,7 @@ class UpdateFactory:
             chat=chat,
             from_user=BOT_USER,
             text="…",
+            **message_fields,
         )
         query = CallbackQuery(
             id=str(next(self._update_ids)),

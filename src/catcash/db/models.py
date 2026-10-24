@@ -81,6 +81,8 @@ class Space(Base):
         Boolean, nullable=False, server_default=sql_text("true")
     )
     status: Mapped[str] = mapped_column(Text, nullable=False, server_default=sql_text("'active'"))
+    # Рабочий топик группы с топиками (SPEC 14.2): message_thread_id, General — 1; NULL — не выбран.
+    topic_id: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = _now()
 
 

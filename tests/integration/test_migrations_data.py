@@ -157,6 +157,8 @@ def test_migrations_on_database_with_data(alembic_cfg):
         "FROM categories WHERE kind = 'income' GROUP BY 1 ORDER BY 1"
     )
     assert income == [(1, 5, 1), (2, 5, 1)]
+    # рабочий топик (SPEC 14.2): у существующих спейсов не выбран
+    assert sql(fetch="SELECT id, topic_id FROM spaces ORDER BY id") == [(1, None), (2, None)]
 
     # откат до первой ревизии и повторный накат на тех же данных
     for revision in reversed([first, *rest][:-1]):

@@ -15,7 +15,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import ReplyParameters
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.bot import formatting, keyboards, texts
+from catcash.bot import formatting, keyboards, sending, texts
 from catcash.bot.ratelimit import RateLimiter, Verdict
 from catcash.config import Settings
 from catcash.db.models import BudgetAllocation, InboundMessage, Space, Transaction, User
@@ -50,14 +50,18 @@ class Deps:
         return cls(llm, settings, limiter)
 
 
-async def allowed(bot: Bot, deps: Deps, author: User, chat_id: int, message_id: int) -> bool:
+async def allowed(
+    bot: Bot, deps: Deps, space: Space, author: User, chat_id: int, message_id: int
+) -> bool:
     """Защита от спама до вызова LLM: лишнее сообщение не разбирается и не записывается."""
     verdict = deps.limiter.check(author.id)
     if verdict is Verdict.ALLOW:
         return True
     log.warning("rate limited", extra={"user_id": author.id, "verdict": verdict.value})
     if verdict is Verdict.WARN:
-        await bot.send_message(chat_id, texts.RATE_LIMITED, reply_parameters=_reply_to(message_id))
+        await sending.send(
+            bot, space, chat_id, texts.RATE_LIMITED, reply_parameters=_reply_to(message_id)
+        )
     return False
 
 
@@ -241,8 +245,12 @@ async def deliver(
             fields.update(status="parsed", result_kind=kind)
         except currency.UnsupportedCurrencyError as exc:
             # нет курса базовой валюты или курс пропал между проверкой и сохранением
-            await bot.send_message(
-                inbound.chat_id, texts.unknown_currency(exc.currency), reply_parameters=reply
+            await sending.send(
+                bot,
+                space,
+                inbound.chat_id,
+                texts.unknown_currency(exc.currency),
+                reply_parameters=reply,
             )
             fields.update(status="unclear", result_kind="unclear")
     elif outcome.kind == "multiple" and outcome.parts:
@@ -260,8 +268,8 @@ async def deliver(
                 problem = texts.unknown_currency(exc.currency)
             problems.append(texts.split_problem(part.parsed.note, part.parsed.amount, problem))
         if problems:
-            await bot.send_message(
-                inbound.chat_id, texts.split_not_saved(problems), reply_parameters=reply
+            await sending.send(
+                bot, space, inbound.chat_id, texts.split_not_saved(problems), reply_parameters=reply
             )
         fields.update(status="parsed" if saved else "unclear", result_kind="multiple")
     else:
@@ -275,7 +283,7 @@ async def deliver(
             )  # fmt: skip
         else:
             text = outcome.reply or texts.UNCLEAR
-        await bot.send_message(inbound.chat_id, text, reply_parameters=reply)
+        await sending.send(bot, space, inbound.chat_id, text, reply_parameters=reply)
         if outcome.kind in ("unclear", "multiple"):
             fields.update(status="unclear", result_kind=outcome.kind)
         else:
@@ -351,7 +359,9 @@ async def _create(
             author_id=author.id, raw_text=inbound.text, source_chat_id=inbound.chat_id,
             source_message_id=inbound.message_id, inbound_message_id=inbound.id, now=now,
         )  # fmt: skip
-        card = await bot.send_message(
+        card = await sending.send(
+            bot,
+            space,
             inbound.chat_id,
             await render_allocation_card(session, space, allocation),
             reply_parameters=_reply_to(inbound.message_id),
@@ -367,7 +377,9 @@ async def _create(
         message_sent_at=inbound.message_sent_at, source_chat_id=inbound.chat_id,
         source_message_id=inbound.message_id, inbound_message_id=inbound.id, now=now,
     )  # fmt: skip
-    card = await bot.send_message(
+    card = await sending.send(
+        bot,
+        space,
         inbound.chat_id,
         await render_card(session, space, tx),
         reply_parameters=_reply_to(inbound.message_id),
@@ -469,7 +481,9 @@ async def notify_alert(
     alert = await alerts.check(session, space, category_id, moment)
     if alert is None or chat_id is None:
         return
-    await bot.send_message(
+    await sending.send(
+        bot,
+        space,
         chat_id,
         formatting.alert(
             category=alert.category,
@@ -523,8 +537,8 @@ async def process_inbound(
 ) -> None:
     result = await _parse_inbound(bot, session, deps, space, inbound)
     if result is None:
-        wait = await bot.send_message(
-            inbound.chat_id, texts.WAIT, reply_parameters=_reply_to(inbound.message_id)
+        wait = await sending.send(
+            bot, space, inbound.chat_id, texts.WAIT, reply_parameters=_reply_to(inbound.message_id)
         )
         await inbound_repo.update_fields(
             session, space.id, inbound.id,
@@ -548,9 +562,11 @@ async def handle_message(
     sent_at: datetime,
 ) -> None:
     if len(text) > parser.MAX_TEXT_LENGTH:
-        await bot.send_message(chat_id, texts.TOO_LONG, reply_parameters=_reply_to(message_id))
+        await sending.send(
+            bot, space, chat_id, texts.TOO_LONG, reply_parameters=_reply_to(message_id)
+        )
         return
-    if not await allowed(bot, deps, author, chat_id, message_id):
+    if not await allowed(bot, deps, space, author, chat_id, message_id):
         return
     inbound = await inbound_repo.insert_new(
         session,
@@ -581,11 +597,11 @@ async def handle_voice(
 ) -> None:
     """Голосовое до минуты — в Gemini тем же запросом (SPEC 14.1)."""
     if duration > MAX_VOICE_SECONDS:
-        await bot.send_message(
-            chat_id, texts.VOICE_TOO_LONG, reply_parameters=_reply_to(message_id)
+        await sending.send(
+            bot, space, chat_id, texts.VOICE_TOO_LONG, reply_parameters=_reply_to(message_id)
         )
         return
-    if not await allowed(bot, deps, author, chat_id, message_id):
+    if not await allowed(bot, deps, space, author, chat_id, message_id):
         return
     inbound = await inbound_repo.insert_new(
         session,
@@ -624,9 +640,11 @@ async def handle_edited(
         )  # fmt: skip
         return
     if len(text) > parser.MAX_TEXT_LENGTH:
-        await bot.send_message(chat_id, texts.TOO_LONG, reply_parameters=_reply_to(message_id))
+        await sending.send(
+            bot, space, chat_id, texts.TOO_LONG, reply_parameters=_reply_to(message_id)
+        )
         return
-    if not await allowed(bot, deps, author, chat_id, message_id):
+    if not await allowed(bot, deps, space, author, chat_id, message_id):
         return
     await inbound_repo.update_fields(
         session, space.id, inbound.id, text=text, status="pending", attempts=0
@@ -648,7 +666,7 @@ async def handle_correction(
     text: str,
 ) -> None:
     """Reply на карточку: «не 1200, а 1100», «это было 13 октября», «это в кафе» (SPEC 7.6)."""
-    if not await allowed(bot, deps, editor, chat_id, message_id):
+    if not await allowed(bot, deps, space, editor, chat_id, message_id):
         return
     now = datetime.now(UTC)
     catalog = await records.load_catalog(session, space)
@@ -665,13 +683,15 @@ async def handle_correction(
             deps.llm, deps.settings.gemini_model, ctx, snapshot, text
         )
     except LLMError:
-        await bot.send_message(chat_id, texts.CORRECTION_FAILED, reply_parameters=reply)
+        await sending.send(bot, space, chat_id, texts.CORRECTION_FAILED, reply_parameters=reply)
         return
     if outcome.kind in ("unclear", "multiple"):
-        await bot.send_message(chat_id, outcome.reply or texts.UNCLEAR, reply_parameters=reply)
+        await sending.send(
+            bot, space, chat_id, outcome.reply or texts.UNCLEAR, reply_parameters=reply
+        )
         return
     if outcome.kind != ("allocation" if is_allocation else "record"):
-        await bot.send_message(chat_id, texts.TYPE_CHANGE, reply_parameters=reply)
+        await sending.send(bot, space, chat_id, texts.TYPE_CHANGE, reply_parameters=reply)
         return
     try:
         if isinstance(record, BudgetAllocation):
@@ -685,11 +705,11 @@ async def handle_correction(
                 editor_id=editor.id, now=now, fallback_currency=record.original_currency,
             )  # fmt: skip
     except records.RecordTypeChangeError:
-        await bot.send_message(chat_id, texts.TYPE_CHANGE, reply_parameters=reply)
+        await sending.send(bot, space, chat_id, texts.TYPE_CHANGE, reply_parameters=reply)
         return
     except currency.UnsupportedCurrencyError as exc:
-        await bot.send_message(
-            chat_id, texts.unknown_currency(exc.currency), reply_parameters=reply
+        await sending.send(
+            bot, space, chat_id, texts.unknown_currency(exc.currency), reply_parameters=reply
         )
         return
     if isinstance(record, BudgetAllocation):
@@ -726,7 +746,9 @@ async def retry_inbound(
                     message_id=inbound.wait_message_id,
                 )
             else:
-                await bot.send_message(
+                await sending.send(
+                    bot,
+                    space,
                     inbound.chat_id,
                     texts.PARSE_FAILED,
                     reply_parameters=_reply_to(inbound.message_id),
