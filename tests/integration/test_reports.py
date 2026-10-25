@@ -14,7 +14,6 @@ from aiogram.methods import SendDocument, SendMessage
 from aiogram.types import Chat, User
 from sqlalchemy import select
 
-from catcash.bot import formatting
 from catcash.bot.app import build_dispatcher
 from catcash.bot.callback_data import SettingsCb
 from catcash.config import Settings
@@ -91,7 +90,7 @@ async def env(sessionmaker, session):
 
 TODAY = timeutil.local_date(datetime.now(UTC), "Europe/Moscow")
 LAST_MONTH_DAY = (TODAY.replace(day=1) - timedelta(days=1)).replace(day=10)
-LAST_MONTH = formatting.MONTHS_ACCUSATIVE[LAST_MONTH_DAY.month - 1] + (
+LAST_MONTH = texts.MONTHS_NOMINATIVE[LAST_MONTH_DAY.month - 1] + (
     f" {LAST_MONTH_DAY.year}" if LAST_MONTH_DAY.year != TODAY.year else ""
 )
 MONTH_RANGE = {

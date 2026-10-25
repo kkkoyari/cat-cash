@@ -191,7 +191,7 @@ async def env(sessionmaker, session):
 async def test_allocation_card_and_delete(env):
     space = await env.onboard()
     period = await env.set_limit(space, "Продукты", 40000)
-    month = formatting.MONTHS_ACCUSATIVE[formatting.period_month(period, space.timezone) - 1]
+    month = texts.MONTHS_NOMINATIVE[formatting.period_month(period, space.timezone) - 1]
     env.llm.answer("+50000", intent="income", amount=50000)
     env.llm.answer("+2000 еда", intent="allocate", amount=2000, category="Продукты")
     await env.feed(env.upd.message(HUMAN, "+50000"))
@@ -205,7 +205,7 @@ async def test_allocation_card_and_delete(env):
     assert allocation.bot_message_id is not None
 
     await env.feed(env.upd.callback(HUMAN, AllocationCb(action="del", id=allocation.id).pack()))
-    assert env.sent[-1] == formatting.allocation_deleted("Герман")
+    assert env.sent[-1] == texts.allocation_deleted("Герман")
     await env.session.refresh(allocation)
     assert allocation.deleted_at is not None
 
@@ -328,7 +328,7 @@ async def test_edited_message_switches_allocation_and_expense(env):
         select(BudgetAllocation).execution_options(populate_existing=True)
     )
     assert allocation.deleted_at is not None
-    assert formatting.allocation_deleted("Герман") in env.sent
+    assert texts.allocation_deleted("Герман") in env.sent
     assert any(t.startswith(f"✅ 2{NBSP}000 RUB · 🛒 Продукты") for t in env.sent)
 
 
