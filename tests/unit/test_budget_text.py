@@ -31,6 +31,13 @@ def test_parse_template():
     assert budgets.parse_template("Очистить", [FOOD]).clear
 
 
+def test_parse_template_with_expressions():
+    text = "Продукты 100+50+200\nТранспорт: 1 000 + 500 − 250\nКафе и рестораны 100-200"
+    parsed = budgets.parse_template(text, [FOOD, TAXI, CAFE])
+    assert parsed.amounts == {1: Decimal("350.00"), 2: Decimal("1250.00")}
+    assert parsed.errors == ["Кафе и рестораны 100-200"]  # бюджет не может быть отрицательным
+
+
 def test_alert_suggestion_matches_spec_example():
     assert alerts.suggestion(Decimal("42000"), Decimal("33600")) == Decimal("5000")
     assert alerts.suggestion(Decimal("10000"), Decimal("12300")) == Decimal("3000")

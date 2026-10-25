@@ -482,6 +482,7 @@ TEMPLATE_PROMPT = (
     "Reply to this message with the new template — one category per line:\n"
     "Groceries 400\n"
     "Transport 100\n"
+    "Amounts can be added up: «Groceries 100+50+200».\n"
     "It replaces the current one and applies from next month. "
     "To clear the template — «clear»."
 )

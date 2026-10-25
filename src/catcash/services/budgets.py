@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from catcash.amounts import evaluate as evaluate_amount
 from catcash.db.models import BudgetPeriod, Category, Space
 from catcash.repositories import budgets as budgets_repo
 from catcash.repositories import categories as categories_repo
@@ -161,8 +162,12 @@ async def category_status(
 
 # --- шаблон бюджета (/settings → Бюджет) ---
 
+# «Продукты 40000», «Продукты: 100+50+200», «Продукты — 40 000 − 5 000»: сумма — выражение
+# из чисел, «+» и «−» (amounts.evaluate).
 TEMPLATE_LINE = re.compile(
-    r"^(?P<name>.*?[^\s:—–-])\s*[:—–-]?\s+(?P<amount>\d[\d  ]*(?:[.,]\d{1,2})?)$"
+    r"^(?P<name>.*?[^\s:—–-])\s*[:—–-]?\s+"
+    r"(?P<amount>\d[\d \u00a0]*(?:[.,]\d{1,2})?"
+    r"(?:\s*[+\-\u2212\u2013]\s*\d[\d \u00a0]*(?:[.,]\d{1,2})?)*)$"
 )
 CLEAR_WORDS = {"очистить", "очисти", "удалить", "нет", "clear", "delete", "none"}
 
@@ -175,7 +180,9 @@ class TemplateParse:
 
 
 def parse_template(text: str, categories: list[Category]) -> TemplateParse:
-    """«Продукты 40000» по строке на категорию; категории — без учёта регистра и эмодзи."""
+    """«Продукты 40000» или «Продукты 100+50+200» по строке на категорию; категории — без учёта
+    регистра и эмодзи.
+    """
     if text.strip().lower() in CLEAR_WORDS:
         return TemplateParse({}, [], clear=True)
     by_name = {c.name.lower(): c for c in categories}
@@ -191,8 +198,11 @@ def parse_template(text: str, categories: list[Category]) -> TemplateParse:
         if match is None or category is None:
             errors.append(line)
             continue
-        number = re.sub(r"[  ]", "", match.group("amount")).replace(",", ".")
-        amounts[category.id] = Decimal(number).quantize(Decimal("0.01"))
+        value = evaluate_amount(match.group("amount"))
+        if value is None or value < 0:
+            errors.append(line)
+            continue
+        amounts[category.id] = value
     return TemplateParse(amounts, errors)
 
 
