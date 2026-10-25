@@ -58,6 +58,6 @@ def test_expand_sums(text, expanded):
 async def test_model_gets_the_sum_not_the_expression():
     llm = FakeLLM()
     llm.answer("продукты 350", intent="expense", amount=350, category="Продукты")
-    outcome, _ = await parser.parse_message(llm, "m", CTX, "продукты 100+50+200")
+    outcome, _ = await parser.parse_message(llm, CTX, "продукты 100+50+200")
     assert (outcome.kind, outcome.parsed.amount) == ("record", Decimal("350.00"))
     assert llm.calls[0]["text"] == "продукты 350"

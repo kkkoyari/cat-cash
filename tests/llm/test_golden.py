@@ -1,4 +1,7 @@
-"""Эталонный набор SPEC 7.5 против реального Gemini. Запуск вручную: uv run pytest -m llm"""
+"""Эталонный набор SPEC 7.5 против реальных моделей — по каждому звену LLM_CHAIN_* с ключом.
+
+Запуск вручную: uv run pytest -m llm (итог по моделям — в id тестов: [groq:llama-…]).
+"""
 
 import asyncio
 import shutil
@@ -12,7 +15,10 @@ from catcash.config import Settings
 from catcash.i18n.en import CATEGORY_NAMES as EN_NAMES
 from catcash.i18n.ru import CATEGORY_NAMES as RU_NAMES
 from catcash.llm import parser
-from catcash.llm.client import Audio, GeminiClient
+from catcash.llm.client import Audio
+from catcash.llm.factory import create_providers, router_config
+from catcash.llm.health import HealthTracker
+from catcash.llm.router import Link, LLMRouter, RouterConfig
 from catcash.services.spaces import DEFAULT_CATEGORIES, DEFAULT_INCOME_CATEGORIES
 
 pytestmark = pytest.mark.llm
@@ -67,32 +73,63 @@ GOLDEN_EN = [
 ]
 
 
+def _settings() -> Settings | None:
+    try:
+        return Settings()  # type: ignore[call-arg]
+    except Exception:
+        return None
+
+
+def _links() -> list[str]:
+    """Все звенья LLM_CHAIN_* и запасная цепочка Gemini, у провайдера которых есть ключ."""
+    settings = _settings()
+    if settings is None:
+        return []
+    cfg = router_config(settings)
+    keyed = create_providers(settings)
+    links = [*cfg.fast, *cfg.smart, *cfg.questions]
+    return list(dict.fromkeys(link.key for link in links if link.provider in keyed))
+
+
+LINKS = _links() or ["gemini:none"]  # без ключей тесты пропускаются
+
+
 @pytest.fixture(scope="module")
 def settings() -> Settings:
-    settings = Settings()  # type: ignore[call-arg]
-    if not settings.gemini_api_key.get_secret_value():
-        pytest.skip("GEMINI_API_KEY не задан")
+    settings = _settings()
+    if settings is None or not _links():
+        pytest.skip("нет ключей LLM-провайдеров")
     return settings
 
 
 @pytest.fixture(autouse=True)
 async def _throttle():
-    """Бесплатный тариф Gemini ограничивает запросы в минуту — идём не быстрее ~12 в минуту."""
+    """Бесплатные тарифы ограничивают запросы в минуту — идём не быстрее ~12 в минуту."""
     yield
     await asyncio.sleep(5)
 
 
-@pytest.fixture
-def client(settings: Settings) -> GeminiClient:
-    return GeminiClient(
-        settings.gemini_api_key.get_secret_value(),
-        timeout_seconds=max(settings.llm_timeout_seconds, 15),
-        max_concurrency=1,
+@pytest.fixture(params=LINKS)
+def client(request, settings: Settings) -> LLMRouter:
+    """Роутер из одного звена: так эталонный набор меряет каждую модель отдельно."""
+    link = Link.parse(request.param)
+    providers = create_providers(settings)
+    if link.provider not in providers:
+        pytest.skip(f"нет ключа для {link.provider}")
+    return LLMRouter(
+        RouterConfig(
+            fast=[link],
+            timeout_seconds=max(settings.llm_timeout_seconds, 15),
+            max_attempts=1,
+            max_concurrency=1,
+        ),
+        providers,
+        HealthTracker(rate_limit_cooldown=0, server_cooldown=0),
     )
 
 
 async def _parse(client, settings, text, ctx=CTX):
-    _, response = await parser.parse_message(client, settings.gemini_model, ctx, text)
+    _, response = await parser.parse_message(client, ctx, text)
     return response.value
 
 
@@ -143,7 +180,7 @@ async def test_splitter(client, settings):
     text = "хлеб 80, молоко 120 и +500 кешбэк"
     p = await _parse(client, settings, text)
     assert p.multiple_records is True
-    outcome, _ = await parser.split_message(client, settings.gemini_model, CTX, text, p)
+    outcome, _ = await parser.split_message(client, CTX, text, p)
     got = [(part.parsed.intent, part.parsed.amount) for part in outcome.parts]
     assert got == [("expense", 80), ("expense", 120), ("income", 500)]
     assert outcome.parts[2].parsed.category == "Проценты и кэшбэк"
@@ -163,8 +200,10 @@ def _voice(tmp_path, phrase: str) -> bytes:
 
 
 async def test_voice(client, settings, tmp_path):
+    if not client.fast[0].provider == "gemini":
+        pytest.skip("голосовые — только у Gemini")
     audio = Audio(_voice(tmp_path, "такси тысяча двести рублей вчера"))
-    outcome, response = await parser.parse_voice(client, settings.gemini_model, CTX, audio)
+    outcome, response = await parser.parse_voice(client, CTX, audio)
     p = response.value
     assert (p.intent, p.amount, p.date) == ("expense", 1200, date(2026, 10, 20))
     assert outcome.parsed.category == "Транспорт"

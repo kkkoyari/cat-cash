@@ -31,7 +31,7 @@ async def on_text(
         text=message.text,
         sent_at=message.date,
     )
-    await menu.ensure_in_private(message, bot, session, user, t)
+    await menu.hide_stale_keyboard(message, bot, session, user, t)
 
 
 async def on_voice(
@@ -57,7 +57,7 @@ async def on_voice(
         duration=message.voice.duration,
         sent_at=message.date,
     )
-    await menu.ensure_in_private(message, bot, session, user, t)
+    await menu.hide_stale_keyboard(message, bot, session, user, t)
 
 
 def create_router() -> Router:

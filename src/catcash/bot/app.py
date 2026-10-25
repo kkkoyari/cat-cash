@@ -11,7 +11,6 @@ from catcash.bot.handlers import (
     edits,
     lang,
     membership,
-    menu_buttons,
     messages,
     start,
     topics,
@@ -21,9 +20,11 @@ from catcash.bot.middlewares import ContextMiddleware, DbSessionMiddleware
 from catcash.bot.pipeline import Deps
 from catcash.config import Settings
 from catcash.db.session import create_engine, create_sessionmaker
-from catcash.llm.client import GeminiClient, LLMClient
+from catcash.llm.client import LLMClient
+from catcash.llm.factory import build_router
 from catcash.scheduler.setup import create_scheduler
 from catcash.services.currency import OpenErApiProvider
+from catcash.services.llm_telemetry import DbTelemetrySink
 
 log = logging.getLogger(__name__)
 
@@ -40,9 +41,8 @@ def build_dispatcher(
         observer.outer_middleware(context)
     # Порядок важен: membership ловит служебные сообщения миграции; topics — выбор топика
     # (ссылку на топик messages принял бы за запись); start — онбординг и ввод
-    # через pending_inputs (как и settings); menu_buttons — подписи нижнего меню, пока их не
-    # принял за запись messages; edits — reply на карточку раньше, чем messages примет его
-    # за запись.
+    # через pending_inputs (как и settings); edits — reply на карточку раньше, чем messages
+    # примет его за запись.
     dp.include_routers(
         membership.create_router(),
         topics.create_router(),
@@ -50,7 +50,6 @@ def build_dispatcher(
         lang.create_router(),
         commands.create_router(),
         settings_handlers.create_router(),
-        menu_buttons.create_router(),
         edits.create_router(),
         callbacks.create_router(),
         messages.create_router(),
@@ -75,12 +74,8 @@ async def run(settings: Settings) -> None:
     engine = create_engine(settings.database_url, settings.db_schema)
     sessionmaker = create_sessionmaker(engine)
     bot = Bot(settings.bot_token.get_secret_value())
-    llm = GeminiClient(
-        settings.gemini_api_key.get_secret_value(),
-        timeout_seconds=settings.llm_timeout_seconds,
-        max_concurrency=settings.llm_max_concurrency,
-        fallback_model=settings.gemini_model_fallback,
-    )
+    telemetry = DbTelemetrySink(sessionmaker)
+    llm = build_router(settings, telemetry)
     dp = build_dispatcher(sessionmaker, settings, llm)
     scheduler = create_scheduler(
         bot,
@@ -90,6 +85,16 @@ async def run(settings: Settings) -> None:
     )
     attach_scheduler(dp, scheduler)
     dp.startup.register(menu.setup_commands)  # меню «/» на двух языках (SPEC 16)
+
+    async def start_telemetry() -> None:
+        telemetry.start()
+
+    async def stop_llm() -> None:
+        await llm.aclose()
+        await telemetry.stop()
+
+    dp.startup.register(start_telemetry)
+    dp.shutdown.register(stop_llm)
     log.info("starting polling")
     try:
         await dp.start_polling(bot, allowed_updates=ALLOWED_UPDATES)

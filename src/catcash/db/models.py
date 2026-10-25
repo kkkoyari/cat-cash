@@ -1,5 +1,6 @@
 """ORM-модели. Целевая схема — SPEC.md, раздел 6."""
 
+import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -19,6 +20,7 @@ from sqlalchemy import (
     SmallInteger,
     Text,
     UniqueConstraint,
+    Uuid,
     func,
 )
 from sqlalchemy import (
@@ -57,8 +59,8 @@ class User(Base):
     timezone: Mapped[str] = mapped_column(Text, nullable=False)
     # Язык интерфейса (SPEC 16): ставится по language_code при первом контакте, дальше — /lang.
     language: Mapped[str] = mapped_column(Text, nullable=False, server_default=sql_text("'ru'"))
-    # На каком языке пользователю последний раз отправлено нижнее меню; NULL — ещё не видел.
-    # Отличается от language — бот один раз присылает меню заново (SPEC 16).
+    # Нижняя клавиатура (была в версии 62325ab, потом убрана) показана пользователю — на этом
+    # языке; бот скроет её ReplyKeyboardRemove и обнулит отметку (SPEC 16). NULL — клавиатуры нет.
     menu_language: Mapped[str | None] = mapped_column(Text)
     # Циклическая ссылка users <-> spaces: FK создаётся отдельным шагом миграции.
     personal_space_id: Mapped[int | None] = mapped_column(
@@ -418,3 +420,26 @@ class PendingInput(Base):
         JSONB, nullable=False, server_default=sql_text("'{}'::jsonb")
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class LlmCall(Base):
+    """Телеметрия LLM-роутера (specs/llm-fallback.md, 7.2): без текста, сумм и ответа модели."""
+
+    __tablename__ = "llm_calls"
+    __table_args__ = (Index("ix_llm_calls_created_at", "created_at"),)
+
+    id: Mapped[int] = _id()
+    created_at: Mapped[datetime] = _now()
+    call_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    tier: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    attempt: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    repair: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sql_text("false"))
+    outcome: Mapped[str] = mapped_column(Text, nullable=False)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer)
+    error_code: Mapped[str | None] = mapped_column(Text)
+    agreement: Mapped[dict[str, Any] | None] = mapped_column(JSONB)

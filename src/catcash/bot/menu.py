@@ -1,4 +1,4 @@
-"""Нижнее меню в личке и меню команд Telegram «/» на двух языках (SPEC 16)."""
+"""Меню команд Telegram «/» на двух языках и уборка старой нижней клавиатуры (SPEC 16)."""
 
 import logging
 
@@ -10,43 +10,16 @@ from aiogram.types import (
     BotCommandScopeAllPrivateChats,
     BotCommandScopeChat,
     Message,
+    ReplyKeyboardRemove,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from catcash import i18n
-from catcash.bot import keyboards
 from catcash.db.models import User
 from catcash.i18n import Texts
 from catcash.repositories import users as users_repo
 
 log = logging.getLogger(__name__)
-
-
-async def send_with_menu(
-    bot: Bot, session: AsyncSession, user: User, chat_id: int, text: str, t: Texts
-) -> None:
-    """Сообщение в личку с нижним меню на языке t; запоминаем, что меню у пользователя есть."""
-    await bot.send_message(chat_id, text, reply_markup=keyboards.main_menu(t))
-    await users_repo.set_menu_language(session, user.id, t.CODE)
-    user.menu_language = t.CODE
-
-
-async def ensure(bot: Bot, session: AsyncSession, user: User, chat_id: int, t: Texts) -> None:
-    """Меню ещё не показано или на другом языке — присылаем один раз короткой подсказкой.
-
-    Так меню появляется у тех, кто начал пользоваться ботом до него, без /start: карточку
-    записи с ним не совместить — у неё своя inline-клавиатура.
-    """
-    if user.menu_language != t.CODE:
-        await send_with_menu(bot, session, user, chat_id, t.MENU_HINT, t)
-
-
-async def ensure_in_private(
-    message: Message, bot: Bot, session: AsyncSession, user: User, t: Texts
-) -> None:
-    """После ответа в личке: меню тем, кто его ещё не видел (записи, /budget, /report)."""
-    if message.chat.type == "private":
-        await ensure(bot, session, user, message.chat.id, t)
 
 
 def _commands(pairs: tuple[tuple[str, str], ...]) -> list[BotCommand]:
@@ -81,3 +54,25 @@ async def set_chat_commands(bot: Bot, chat_id: int, chat_type: str, t: Texts) ->
         await bot.set_my_commands(_commands(pairs), scope=BotCommandScopeChat(chat_id=chat_id))
     except TelegramAPIError:
         log.warning("chat commands not set", extra={"chat_id": chat_id})
+
+
+# --- нижняя клавиатура убрана (SPEC 16): у кого она осталась в клиенте — скрываем ---
+
+
+async def remove_keyboard(session: AsyncSession, user: User) -> ReplyKeyboardRemove:
+    """reply_markup для ответа без inline-кнопок: скрывает нижнюю клавиатуру; отметку снимаем."""
+    if user.menu_language is not None:
+        await users_repo.set_menu_language(session, user.id, None)
+        user.menu_language = None
+    return ReplyKeyboardRemove()
+
+
+async def hide_stale_keyboard(
+    message: Message, bot: Bot, session: AsyncSession, user: User, t: Texts
+) -> None:
+    """После ответа в личке (карточке не приложить — у неё inline-кнопки): если клавиатура
+    у пользователя осталась, один раз убираем её коротким сообщением.
+    """
+    if message.chat.type == "private" and user.menu_language is not None:
+        markup = await remove_keyboard(session, user)
+        await bot.send_message(message.chat.id, t.KEYBOARD_REMOVED, reply_markup=markup)

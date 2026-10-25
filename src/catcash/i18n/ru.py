@@ -124,7 +124,7 @@ def timezone_chosen(tz: str, offset: str) -> str:
 ONBOARDING_DONE = (
     f"Готово! {RECORD_EXAMPLES}\n\n"
     "Бюджет по категориям можно задать в /settings — это необязательно. "
-    "Быстрые кнопки — под строкой ввода."
+    "Все команды — в меню «/» слева от поля ввода."
 )
 
 GROUP_WELCOME = (
@@ -140,16 +140,8 @@ LANGUAGE_SET = "Готово, говорю по-русски 🐱"
 LANGUAGE_CATEGORIES_RENAMED = "Стартовые категории тоже переименовала."
 BTN_LANGUAGE = "🌐 Язык"
 
-# --- нижнее меню (SPEC 16) ---
-MENU_BUDGET = "📊 Бюджет"
-MENU_REPORT = "📈 Отчёт"
-MENU_LAST = "🧾 Последние"
-MENU_CATEGORIES = "🗂 Категории"
-MENU_FAMILIES = "👨‍👩‍👧 Семьи"
-MENU_SETTINGS = "⚙️ Настройки"
-MENU_LANGUAGE = "🌐 English"
-MENU_PLACEHOLDER = "такси 1200"
-MENU_HINT = "🐱 Быстрые кнопки — под строкой ввода 👇"
+# нижней клавиатуры больше нет — тем, у кого она осталась, её убираем (SPEC 16)
+KEYBOARD_REMOVED = "🐱 Убрала нижние кнопки — все команды теперь в меню «/» слева от поля ввода."
 
 # меню команд Telegram (set_my_commands)
 COMMANDS_PRIVATE = (

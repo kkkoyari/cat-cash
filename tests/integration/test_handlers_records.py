@@ -14,7 +14,6 @@ from catcash.bot.pipeline import Deps
 from catcash.config import Settings
 from catcash.db.models import BudgetPeriod, Category, InboundMessage, Space, Transaction
 from catcash.i18n import ru as texts
-from catcash.repositories import users as users_repo
 from catcash.scheduler import jobs
 from catcash.services import context, spaces, timeutil
 from catcash.services.spaces import SpaceDefaults
@@ -52,8 +51,6 @@ class Env:
                 s, context.TelegramUser(tg_user.id, tg_user.first_name, None, "ru"), DEFAULTS
             )
             space, _ = await spaces.ensure_personal_space(s, user, DEFAULTS, datetime.now(UTC))
-            # нижнее меню уже показано: подсказку с ним проверяет test_handlers_i18n
-            await users_repo.set_menu_language(s, user.id, "ru")
             await s.commit()
             return space
 

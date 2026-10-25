@@ -120,7 +120,7 @@ def timezone_chosen(tz: str, offset: str) -> str:
 ONBOARDING_DONE = (
     f"All set! {RECORD_EXAMPLES}\n\n"
     "You can set a budget per category in /settings — that's optional. "
-    "Quick buttons are below the input field."
+    "All commands are in the «/» menu left of the input field."
 )
 
 GROUP_WELCOME = (
@@ -136,16 +136,8 @@ LANGUAGE_SET = "Done — I speak English now 🐱"
 LANGUAGE_CATEGORIES_RENAMED = "I renamed the starter categories too."
 BTN_LANGUAGE = "🌐 Language"
 
-# --- bottom menu (SPEC 16) ---
-MENU_BUDGET = "📊 Budget"
-MENU_REPORT = "📈 Report"
-MENU_LAST = "🧾 Recent"
-MENU_CATEGORIES = "🗂 Categories"
-MENU_FAMILIES = "👨‍👩‍👧 Families"
-MENU_SETTINGS = "⚙️ Settings"
-MENU_LANGUAGE = "🌐 Русский"
-MENU_PLACEHOLDER = "taxi 12"
-MENU_HINT = "🐱 Quick buttons are below the input field 👇"
+# the bottom keyboard is gone — hide it for those who still have it (SPEC 16)
+KEYBOARD_REMOVED = "🐱 I removed the bottom buttons — all commands are in the «/» menu now."
 
 # Telegram command menu (set_my_commands)
 COMMANDS_PRIVATE = (
