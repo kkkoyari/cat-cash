@@ -18,8 +18,8 @@ from catcash.services import currency, reports, timeutil
 LAST_LIMIT = 10
 
 
-async def cmd_help(message: Message, t: Texts) -> None:
-    await message.answer(t.HELP, reply_markup=keyboards.chat_menu(message.chat.type, t))
+async def cmd_help(message: Message, session: AsyncSession, user: User, t: Texts) -> None:
+    await message.answer(t.HELP, reply_markup=await menu.remove_keyboard(session, user))
 
 
 async def cmd_currency(
@@ -67,7 +67,7 @@ async def cmd_budget(
         await message.answer(t.NEED_START)
         return
     await message.answer(await pipeline.budget_text(session, space, t))
-    await menu.ensure_in_private(message, bot, session, user, t)
+    await menu.hide_stale_keyboard(message, bot, session, user, t)
 
 
 def _today(space: Space) -> date:
@@ -102,7 +102,7 @@ async def cmd_report(
 ) -> None:
     await show_report(message, session, space, t, command.args or "")
     if space is not None:
-        await menu.ensure_in_private(message, bot, session, user, t)
+        await menu.hide_stale_keyboard(message, bot, session, user, t)
 
 
 async def cmd_last(message: Message, session: AsyncSession, space: Space | None, t: Texts) -> None:

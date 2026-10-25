@@ -3,7 +3,6 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     KeyboardButton,
     ReplyKeyboardMarkup,
-    ReplyKeyboardRemove,
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
@@ -199,24 +198,3 @@ def language_choice() -> InlineKeyboardMarkup:
         builder.button(text=x.NAME, callback_data=LangCb(code=x.CODE))
     builder.adjust(2)
     return builder.as_markup()
-
-
-def main_menu(t: Texts) -> ReplyKeyboardMarkup:
-    """Нижнее меню — только в личке (SPEC 16)."""
-    rows = [
-        (t.MENU_BUDGET, t.MENU_REPORT),
-        (t.MENU_LAST, t.MENU_CATEGORIES),
-        (t.MENU_FAMILIES, t.MENU_SETTINGS),
-        (t.MENU_LANGUAGE,),
-    ]
-    return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text=text) for text in row] for row in rows],
-        resize_keyboard=True,
-        is_persistent=True,
-        input_field_placeholder=t.MENU_PLACEHOLDER,
-    )
-
-
-def chat_menu(chat_type: str, t: Texts) -> ReplyKeyboardMarkup | ReplyKeyboardRemove:
-    """В личке — нижнее меню; в группе нижней клавиатуры нет (мешает переписке), только «/»."""
-    return main_menu(t) if chat_type == "private" else ReplyKeyboardRemove()

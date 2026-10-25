@@ -47,14 +47,7 @@ async def on_bot_membership(
         log.info("bot added to group", extra={"space_id": space.id, "changed": changed})
         if changed:
             t = i18n.get(space.language)
-            # нижней клавиатуры в группе нет — убираем, если осталась (SPEC 16)
-            await sending.send(
-                bot,
-                space,
-                event.chat.id,
-                t.GROUP_WELCOME,
-                reply_markup=keyboards.chat_menu(event.chat.type, t),
-            )
+            await sending.send(bot, space, event.chat.id, t.GROUP_WELCOME)
             if event.chat.is_forum and space.topic_id is None:
                 # группа с топиками: где вести учёт (SPEC 14.2); сообщение — в General
                 await bot.send_message(

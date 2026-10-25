@@ -53,8 +53,9 @@ async def _ask_timezone(bot: Bot, chat_id: int, tz: str, t: Texts) -> None:
 
 
 async def _finish(bot: Bot, session: AsyncSession, user: User, chat_id: int, t: Texts) -> None:
-    """Конец онбординга: подсказка и нижнее меню (вместо клавиатуры с геопозицией)."""
-    await menu.send_with_menu(bot, session, user, chat_id, t.ONBOARDING_DONE, t)
+    """Конец онбординга: подсказка; убираем кнопку геопозиции."""
+    markup = await menu.remove_keyboard(session, user)
+    await bot.send_message(chat_id, t.ONBOARDING_DONE, reply_markup=markup)
 
 
 async def cmd_start(
@@ -67,7 +68,7 @@ async def cmd_start(
     t: Texts,
 ) -> None:
     if space is not None:
-        await menu.send_with_menu(bot, session, user, message.chat.id, t.START_AGAIN, t)
+        await message.answer(t.START_AGAIN, reply_markup=await menu.remove_keyboard(session, user))
         return
     await _start_onboarding(message, session, user, settings, t)
 
