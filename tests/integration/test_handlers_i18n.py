@@ -1,10 +1,10 @@
-"""Два языка и нижнее меню (SPEC 16): автоопределение, смена языка, перевод категорий."""
+"""Два языка (SPEC 16): автоопределение, смена языка, перевод категорий, уборка клавиатуры."""
 
 from datetime import UTC, datetime
 
 import pytest
 from aiogram.methods import EditMessageText, SendMessage, SetMyCommands
-from aiogram.types import Chat, ReplyKeyboardMarkup, ReplyKeyboardRemove, User
+from aiogram.types import Chat, ReplyKeyboardRemove, User
 from sqlalchemy import select
 
 from catcash.bot.app import build_dispatcher
@@ -13,6 +13,7 @@ from catcash.config import Settings
 from catcash.db.models import Category, InboundMessage, Space, Transaction
 from catcash.db.models import User as DbUser
 from catcash.i18n import en, ru
+from catcash.repositories import users as users_repo
 from catcash.services import context, spaces
 from catcash.services.spaces import SpaceDefaults
 from tests.fakes import FakeLLM, UpdateFactory, make_bot
@@ -44,7 +45,7 @@ class Env:
         await self.dp.feed_update(self.bot, update)
 
     async def onboard(self, tg: User) -> Space:
-        """Пользователь, начавший до нижнего меню: личный спейс есть, меню не видел."""
+        """Пользователь с личным спейсом, прошедший онбординг."""
         async with self.sessionmaker() as s:
             user = await context.upsert_user(
                 s,
@@ -107,34 +108,44 @@ async def test_switch_language_during_onboarding(env):
     assert (space.language, space.name) == ("en", "Personal")
     assert (await env.categories(space.id))["transport"] == "Transport"
 
-    # онбординг продолжается уже по-английски и заканчивается нижним меню
+    # онбординг продолжается уже по-английски
     await env.feed(env.upd.callback(RU_USER, OnboardingCb(action="cur", value="EUR").pack()))
     await env.feed(
         env.upd.callback(RU_USER, OnboardingCb(action="tz", value="Europe/Berlin").pack())
     )
     done = env.sends[-1]
     assert done.text == en.ONBOARDING_DONE
-    assert isinstance(done.reply_markup, ReplyKeyboardMarkup)
-    assert done.reply_markup.keyboard[0][0].text == en.MENU_BUDGET
-    assert (await env.user(RU_USER)).menu_language == "en"
+    assert isinstance(done.reply_markup, ReplyKeyboardRemove)  # и кнопку геопозиции тоже
 
 
-async def test_menu_appears_once_for_existing_users(env):
+async def test_stale_bottom_keyboard_is_hidden_once(env):
+    """У кого нижняя клавиатура осталась от версии с ней — убираем одним сообщением."""
     await env.onboard(RU_USER)
+    async with env.sessionmaker() as s:
+        await users_repo.set_menu_language(s, (await env.user(RU_USER)).id, "ru")
+        await s.commit()
     env.llm.answer("такси 1200", intent="expense", amount=1200, category="Транспорт")
 
     await env.feed(env.upd.message(RU_USER, "такси 1200"))
     card, hint = env.sends
-    assert card.text.startswith("✅") and hint.text == ru.MENU_HINT
-    assert isinstance(hint.reply_markup, ReplyKeyboardMarkup)
-    assert hint.reply_markup.is_persistent and hint.reply_markup.resize_keyboard
+    assert card.text.startswith("✅") and hint.text == ru.KEYBOARD_REMOVED
+    assert isinstance(hint.reply_markup, ReplyKeyboardRemove)
+    assert (await env.user(RU_USER)).menu_language is None
 
     env.clear()
     await env.feed(env.upd.message(RU_USER, "такси 1200", message_id=999))
-    assert [m.text for m in env.sends if m.text == ru.MENU_HINT] == []
+    assert [m.text for m in env.sends if m.text == ru.KEYBOARD_REMOVED] == []
 
 
-async def test_menu_button_switches_language_and_translates_categories(env):
+async def test_new_users_get_no_extra_messages(env):
+    await env.onboard(RU_USER)
+    env.llm.answer("такси 1200", intent="expense", amount=1200, category="Транспорт")
+    await env.feed(env.upd.message(RU_USER, "такси 1200"))
+    [card] = env.sends
+    assert card.text.startswith("✅")
+
+
+async def test_lang_switches_language_and_translates_categories(env):
     space = await env.onboard(RU_USER)
     env.llm.answer("такси 1200", intent="expense", amount=1200, category="Транспорт")
     await env.feed(env.upd.message(RU_USER, "такси 1200"))
@@ -148,11 +159,13 @@ async def test_menu_button_switches_language_and_translates_categories(env):
     [tx] = list(await env.session.scalars(select(Transaction)))
     env.clear()
 
-    await env.feed(env.upd.message(RU_USER, ru.MENU_LANGUAGE))  # «🌐 English» — сразу
+    await env.feed(env.upd.message(RU_USER, "/lang"))
+    assert env.sends[-1].text == ru.CHOOSE_LANGUAGE
+    await env.feed(env.upd.callback(RU_USER, LangCb(code="en").pack()))
 
-    [confirm] = env.sends
+    confirm = env.sends[-1]
     assert confirm.text == f"{en.LANGUAGE_SET}\n{en.LANGUAGE_CATEGORIES_RENAMED}"
-    assert confirm.reply_markup.keyboard[0][0].text == en.MENU_BUDGET
+    assert isinstance(confirm.reply_markup, ReplyKeyboardRemove)
     assert env.bot.session.of(SetMyCommands)[-1].commands[0].description == "This month's budget"
     names = await env.categories(space.id)
     assert names["transport"] == "Transport" and names["other"] == "Other"
@@ -161,33 +174,22 @@ async def test_menu_button_switches_language_and_translates_categories(env):
     await env.session.refresh(tx)
     assert (await env.session.get(Category, tx.category_id)).name == "Transport"
     assert (await env.user(RU_USER)).language == "en"
-    assert (await env.inbound_count()) == 1  # кнопка меню не ушла в LLM
+    assert (await env.inbound_count()) == 1
 
-    await env.feed(env.upd.message(RU_USER, en.MENU_LANGUAGE))  # и обратно
+    await env.feed(env.upd.callback(RU_USER, LangCb(code="ru").pack()))  # и обратно
     assert (await env.categories(space.id))["transport"] == "Транспорт"
 
 
-async def test_menu_buttons_on_both_languages(env):
-    await env.onboard(RU_USER)
-    await env.feed(env.upd.message(RU_USER, ru.MENU_BUDGET))
-    await env.feed(env.upd.message(RU_USER, en.MENU_REPORT))  # клавиатура осталась на другом языке
-    budget, *_rest = env.sends
-    assert budget.text.startswith("Бюджет") and "📊 Отчёт" in env.sends[-1].text
-    assert await env.inbound_count() == 0
-
-
-async def test_group_language_and_no_bottom_keyboard(env):
+async def test_group_language(env):
     await env.feed(env.upd.my_chat_member(RU_USER, GROUP, "left", "member"))
     [welcome] = env.sends
     assert welcome.text == ru.GROUP_WELCOME
-    assert isinstance(welcome.reply_markup, ReplyKeyboardRemove)
 
     await env.feed(env.upd.message(RU_USER, "/lang", chat=GROUP))
     assert env.sends[-1].text == ru.CHOOSE_LANGUAGE
     await env.feed(env.upd.callback(RU_USER, LangCb(code="en").pack(), chat=GROUP))
 
     assert env.sends[-1].text.startswith(en.LANGUAGE_SET)
-    assert env.sends[-1].reply_markup is None  # в группе нижней клавиатуры нет
     group = await env.session.scalar(
         select(Space)
         .where(Space.telegram_chat_id == GROUP.id)

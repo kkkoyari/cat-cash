@@ -71,5 +71,5 @@ async def get(session: AsyncSession, user_id: int) -> User | None:
     return await session.get(User, user_id)
 
 
-async def set_menu_language(session: AsyncSession, user_id: int, language: str) -> None:
+async def set_menu_language(session: AsyncSession, user_id: int, language: str | None) -> None:
     await session.execute(update(User).where(User.id == user_id).values(menu_language=language))

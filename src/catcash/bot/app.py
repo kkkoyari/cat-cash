@@ -11,7 +11,6 @@ from catcash.bot.handlers import (
     edits,
     lang,
     membership,
-    menu_buttons,
     messages,
     start,
     topics,
@@ -42,9 +41,8 @@ def build_dispatcher(
         observer.outer_middleware(context)
     # Порядок важен: membership ловит служебные сообщения миграции; topics — выбор топика
     # (ссылку на топик messages принял бы за запись); start — онбординг и ввод
-    # через pending_inputs (как и settings); menu_buttons — подписи нижнего меню, пока их не
-    # принял за запись messages; edits — reply на карточку раньше, чем messages примет его
-    # за запись.
+    # через pending_inputs (как и settings); edits — reply на карточку раньше, чем messages
+    # примет его за запись.
     dp.include_routers(
         membership.create_router(),
         topics.create_router(),
@@ -52,7 +50,6 @@ def build_dispatcher(
         lang.create_router(),
         commands.create_router(),
         settings_handlers.create_router(),
-        menu_buttons.create_router(),
         edits.create_router(),
         callbacks.create_router(),
         messages.create_router(),
