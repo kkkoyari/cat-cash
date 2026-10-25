@@ -13,10 +13,11 @@ from aiogram.types import CallbackQuery, Chat, Message, TelegramObject
 from aiogram.types import User as TgUser
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from catcash.bot import keyboards, texts
+from catcash import i18n
+from catcash.bot import keyboards
 from catcash.bot.callback_data import TopicCb
 from catcash.config import Settings
-from catcash.db.models import Space
+from catcash.db.models import Space, User
 from catcash.services import context, spaces, topics
 from catcash.services.spaces import SpaceDefaults
 
@@ -57,6 +58,13 @@ def defaults_from(settings: Settings) -> SpaceDefaults:
 
 def to_telegram_user(user: TgUser) -> context.TelegramUser:
     return context.TelegramUser(user.id, user.first_name, user.username, user.language_code)
+
+
+def texts_for(user: User, space: Space | None, chat: Chat) -> i18n.Texts:
+    """Язык ответа (SPEC 16): в группе — язык спейса, в личке — язык пользователя."""
+    if chat.type != "private" and space is not None:
+        return i18n.get(space.language)
+    return i18n.get(user.language)
 
 
 def _event_message(event: TelegramObject) -> Message | None:
@@ -112,6 +120,7 @@ class ContextMiddleware(BaseMiddleware):
                     session, to_telegram_user(tg_user), defaults
                 )
                 data["space"] = None
+                data["t"] = i18n.get(data["user"].language)
                 return await handler(event, data)
             if event.content_type in SERVICE_CONTENT_TYPES:
                 return None
@@ -134,16 +143,21 @@ class ContextMiddleware(BaseMiddleware):
             if chat.is_forum and message is not None
             else None
         )
+        t = texts_for(ctx.user, ctx.space, chat)
         if ctx.space_created and ctx.space is not None:
             log.info("family space created from message", extra={"space_id": ctx.space.id})
             await bot.send_message(
-                chat.id, texts.GROUP_WELCOME, message_thread_id=topics.send_thread(thread)
+                chat.id,
+                t.GROUP_WELCOME,
+                message_thread_id=topics.send_thread(thread),
+                reply_markup=keyboards.chat_menu(chat.type, t),
             )
         if ctx.space is not None and ctx.space.type == "family":
             if not await self._in_work_topic(event, chat, thread, ctx.space, session, bot):
                 return None
         data["user"] = ctx.user
         data["space"] = ctx.space
+        data["t"] = t
         return await handler(event, data)
 
     async def _in_work_topic(
@@ -168,10 +182,10 @@ class ContextMiddleware(BaseMiddleware):
         if _is_topic_control(event, unbound=space.topic_id is None):
             return True
         if space.topic_id is None and thread is not None and isinstance(event, Message):
-            await self._ask_topic(bot, chat.id, thread)
+            await self._ask_topic(bot, chat.id, thread, i18n.get(space.language))
         return False
 
-    async def _ask_topic(self, bot: Bot, chat_id: int, thread: int) -> None:
+    async def _ask_topic(self, bot: Bot, chat_id: int, thread: int, t: i18n.Texts) -> None:
         now = time.monotonic()
         last = self._topic_asked.get(chat_id)
         if last is not None and now - last < TOPIC_ASK_INTERVAL_SECONDS:
@@ -180,9 +194,9 @@ class ContextMiddleware(BaseMiddleware):
         try:
             await bot.send_message(
                 chat_id,
-                texts.TOPIC_ASK,
+                t.TOPIC_ASK,
                 message_thread_id=topics.send_thread(thread),
-                reply_markup=keyboards.topic_here(),
+                reply_markup=keyboards.topic_here(t),
             )
         except TelegramAPIError:  # топик закрыт или у бота нет прав писать в него
             log.info("topic ask not sent", extra={"chat_id": chat_id})

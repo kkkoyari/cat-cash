@@ -159,6 +159,28 @@ def test_migrations_on_database_with_data(alembic_cfg):
     assert income == [(1, 5, 1), (2, 5, 1)]
     # рабочий топик (SPEC 14.2): у существующих спейсов не выбран
     assert sql(fetch="SELECT id, topic_id FROM spaces ORDER BY id") == [(1, None), (2, None)]
+    # языки (SPEC 16): у всех, кто уже есть, — русский; ключи — у стартовых категорий,
+    # у своих («Старое») ключа нет
+    assert sql(fetch="SELECT DISTINCT language FROM users UNION SELECT language FROM spaces") == [
+        ("ru",)
+    ]
+    keys = sql(
+        fetch="SELECT space_id, name, default_key FROM categories "
+        "WHERE kind = 'expense' ORDER BY space_id, sort_order"
+    )
+    assert keys == [
+        (1, "Продукты", "groceries"),
+        (1, "Другое", "other"),
+        (2, "Продукты", "groceries"),
+        (2, "Другое", "other"),
+        (2, "Старое", None),
+    ]
+    income_keys = sql(
+        fetch="SELECT DISTINCT default_key FROM categories WHERE kind = 'income' ORDER BY 1"
+    )
+    assert income_keys == [
+        ("interest",), ("other_income",), ("refunds",), ("salary",), ("side_jobs",)
+    ]  # fmt: skip
 
     # откат до первой ревизии и повторный накат на тех же данных
     for revision in reversed([first, *rest][:-1]):

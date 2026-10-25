@@ -8,7 +8,8 @@ from aiogram.enums import ChatMemberStatus
 from aiogram.types import ChatMemberUpdated, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.bot import keyboards, sending, texts
+from catcash import i18n
+from catcash.bot import keyboards, sending
 from catcash.bot.middlewares import defaults_from, to_telegram_user
 from catcash.config import Settings
 from catcash.services import context, spaces
@@ -38,18 +39,26 @@ async def on_bot_membership(
         space, changed = await spaces.attach_family_space(
             session,
             telegram_chat_id=event.chat.id,
-            title=event.chat.title or "Семья",
+            title=event.chat.title or i18n.get(adder.language).FAMILY_SPACE_NAME,
             owner=adder,
             defaults=defaults,
             now=datetime.now(UTC),
         )
         log.info("bot added to group", extra={"space_id": space.id, "changed": changed})
         if changed:
-            await sending.send(bot, space, event.chat.id, texts.GROUP_WELCOME)
+            t = i18n.get(space.language)
+            # нижней клавиатуры в группе нет — убираем, если осталась (SPEC 16)
+            await sending.send(
+                bot,
+                space,
+                event.chat.id,
+                t.GROUP_WELCOME,
+                reply_markup=keyboards.chat_menu(event.chat.type, t),
+            )
             if event.chat.is_forum and space.topic_id is None:
                 # группа с топиками: где вести учёт (SPEC 14.2); сообщение — в General
                 await bot.send_message(
-                    event.chat.id, texts.TOPIC_ASK, reply_markup=keyboards.topic_here()
+                    event.chat.id, t.TOPIC_ASK, reply_markup=keyboards.topic_here(t)
                 )
     elif was_present and not is_present:
         await spaces.archive_family_space(session, event.chat.id)

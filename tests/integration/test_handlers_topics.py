@@ -5,11 +5,12 @@ from aiogram.methods import SendMessage
 from aiogram.types import Chat, User
 from sqlalchemy import select
 
-from catcash.bot import sending, texts
+from catcash.bot import sending
 from catcash.bot.app import build_dispatcher
 from catcash.bot.callback_data import TopicCb
 from catcash.config import Settings
 from catcash.db.models import InboundMessage, Space, Transaction
+from catcash.i18n import ru as texts
 from tests.fakes import FakeLLM, UpdateFactory, make_bot
 
 HUMAN = User(id=111, is_bot=False, first_name="Герман", language_code="ru")

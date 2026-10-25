@@ -8,7 +8,7 @@ CatCash is a Telegram bot for personal and family budgeting (Russian-language UI
 
 Rules from SPEC.md §0 that govern all work:
 - Anything not described in SPEC.md is out of scope — do not add features. If a decision is unavoidable, pick the simplest option and record it with a date in SPEC.md §15 ("Журнал решений").
-- Identifiers in code, DB and logs are English; all user-facing strings are Russian and live in one module, `bot/texts.py`.
+- Identifiers in code, DB and logs are English; all user-facing strings live in the `i18n/` package: `ru.py` and `en.py` with the same set of names (checked by `tests/unit/test_i18n.py`). Handlers get the right set as `t` from `ContextMiddleware` (group → space language, private chat → user language); code that writes to a space's chat uses `i18n.get(space.language)` (SPEC.md §16).
 - Money is always `Decimal` / `numeric(14,2)` (rates `numeric(18,8)`), never `float`. Rounding: `ROUND_HALF_UP` to 2 places.
 - Times in the DB are UTC `timestamptz` only; local time (IANA zone per space) is used only for display, relative-date parsing and month boundaries.
 

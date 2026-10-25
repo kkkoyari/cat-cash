@@ -8,7 +8,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.bot import texts
+from catcash import i18n
 from catcash.bot.callback_data import TopicCb
 from catcash.bot.filters import TopicLinkFilter
 from catcash.db.models import Space
@@ -26,7 +26,9 @@ async def _bind(bot: Bot, session: AsyncSession, space: Space, chat_id: int, top
     """Подтверждение уходит в сам топик; если Telegram его не принял — топик не сохраняем."""
     try:
         await bot.send_message(
-            chat_id, texts.TOPIC_BOUND, message_thread_id=topics.send_thread(topic_id)
+            chat_id,
+            i18n.get(space.language).TOPIC_BOUND,
+            message_thread_id=topics.send_thread(topic_id),
         )
     except TelegramBadRequest:
         return False
@@ -36,34 +38,39 @@ async def _bind(bot: Bot, session: AsyncSession, space: Space, chat_id: int, top
 
 
 async def cmd_set_topic(
-    message: Message, session: AsyncSession, space: Space | None, bot: Bot
+    message: Message, session: AsyncSession, space: Space | None, bot: Bot, t: i18n.Texts
 ) -> None:
     """Учёт — в топике, где написана команда (из General — в General)."""
     if space is None or space.type != "family":
-        await message.answer(texts.TOPIC_GROUP_ONLY)
+        await message.answer(t.TOPIC_GROUP_ONLY)
         return
     if not message.chat.is_forum:
-        await message.answer(texts.TOPIC_NO_FORUM)
+        await message.answer(t.TOPIC_NO_FORUM)
         return
     if not await _bind(bot, session, space, message.chat.id, _thread(message)):
-        await message.answer(texts.TOPIC_NOT_FOUND)
+        await message.answer(t.TOPIC_NOT_FOUND)
 
 
 async def on_topic_link(
-    message: Message, link: TopicLink, session: AsyncSession, space: Space | None, bot: Bot
+    message: Message,
+    link: TopicLink,
+    session: AsyncSession,
+    space: Space | None,
+    bot: Bot,
+    t: i18n.Texts,
 ) -> None:
     """Ссылка вида t.me/c/<id>/<топик> или t.me/<username>/<топик>."""
     if space is None or space.type != "family":
         return
     if not topics.link_matches_chat(link, message.chat.id, message.chat.username):
-        await message.answer(texts.TOPIC_LINK_OTHER_CHAT)
+        await message.answer(t.TOPIC_LINK_OTHER_CHAT)
         return
     if not await _bind(bot, session, space, message.chat.id, link.topic_id):
-        await message.answer(texts.TOPIC_NOT_FOUND)
+        await message.answer(t.TOPIC_NOT_FOUND)
 
 
 async def on_topic_button(
-    query: CallbackQuery, session: AsyncSession, space: Space | None, bot: Bot
+    query: CallbackQuery, session: AsyncSession, space: Space | None, bot: Bot, t: i18n.Texts
 ) -> None:
     """Кнопка под просьбой выбрать топик: учёт — в топике этого сообщения."""
     message = query.message if isinstance(query.message, Message) else None
@@ -71,7 +78,7 @@ async def on_topic_button(
         await query.answer()
         return
     if not await _bind(bot, session, space, message.chat.id, _thread(message)):
-        await query.answer(texts.TOPIC_NOT_FOUND, show_alert=True)
+        await query.answer(t.TOPIC_NOT_FOUND, show_alert=True)
         return
     await query.answer()
     try:

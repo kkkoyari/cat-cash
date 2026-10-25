@@ -6,6 +6,7 @@ import pytest
 
 from catcash.bot import formatting
 from catcash.db.models import Category, Space, Transaction, User
+from catcash.i18n import ru as RU
 from catcash.services import reports, spaces
 
 NBSP = " "
@@ -46,20 +47,20 @@ def test_period_with_month_start_day():
 
 
 def test_plural_records():
-    assert [reports.plural_records(n) for n in (1, 2, 5, 11, 21, 22, 112)] == [
+    assert [RU.plural_records(n) for n in (1, 2, 5, 11, 21, 22, 112)] == [
         "1 запись", "2 записи", "5 записей", "11 записей", "21 запись", "22 записи", "112 записей",
     ]  # fmt: skip
 
 
 def test_period_labels():
     september = reports.days_period(date(2026, 9, 1), date(2026, 9, 30), "Europe/Moscow")
-    assert formatting.period_label(september, TODAY) == "за сентябрь"
+    assert formatting.period_label(september, TODAY, RU) == "за сентябрь"
     week = reports.days_period(date(2026, 10, 13), date(2026, 10, 19), "Europe/Moscow")
-    assert formatting.period_label(week, TODAY) == "с 13 окт по 19 окт"
+    assert formatting.period_label(week, TODAY, RU) == "с 13 окт по 19 окт"
     one = reports.days_period(TODAY, TODAY, "Europe/Moscow")
-    assert formatting.period_label(one, TODAY) == "за сегодня"
+    assert formatting.period_label(one, TODAY, RU) == "за сегодня"
     old = reports.budget_month(SPACE, date(2025, 3, 10))
-    assert formatting.period_label(old, TODAY) == "за март 2025"
+    assert formatting.period_label(old, TODAY, RU) == "за март 2025"
 
 
 def _answer(**kw) -> reports.QueryAnswer:
@@ -72,11 +73,17 @@ def test_query_answer_matches_spec_example():
     taxi = Category(id=2, emoji="🚕", name="Транспорт")
     answer = _answer(category=taxi, text="такси", total=Decimal(8400), count=7)
     text = formatting.query_answer(
-        answer, base_currency="RUB", today=TODAY, tz="Europe/Moscow", authors={}, categories={}
+        answer, RU, base_currency="RUB", today=TODAY, tz="Europe/Moscow", authors={}, categories={}
     )
     assert text == f"🚕 Транспорт («такси») за сентябрь: 8{NBSP}400 RUB, 7 записей."
     nothing = formatting.query_answer(
-        _answer(), base_currency="RUB", today=TODAY, tz="Europe/Moscow", authors={}, categories={}
+        _answer(),
+        RU,
+        base_currency="RUB",
+        today=TODAY,
+        tz="Europe/Moscow",
+        authors={},
+        categories={},
     )
     assert nothing == "За этот период ничего не нашёл"
 
@@ -91,7 +98,7 @@ def test_query_answer_list_and_count():
     answer = _answer(metric="list", total=Decimal(2400), count=2, rows=rows,
                      member=User(first_name="Вика"))  # fmt: skip
     text = formatting.query_answer(
-        answer, base_currency="RUB", today=TODAY, tz="Europe/Moscow",
+        answer, RU, base_currency="RUB", today=TODAY, tz="Europe/Moscow",
         authors={1: "Вика"}, categories={2: taxi},
     )  # fmt: skip
     assert text.splitlines() == [
@@ -100,7 +107,7 @@ def test_query_answer_list_and_count():
         "…и ещё 1",
     ]
     count = formatting.query_answer(
-        _answer(metric="count", count=3, type="INCOME"), base_currency="RUB", today=TODAY,
+        _answer(metric="count", count=3, type="INCOME"), RU, base_currency="RUB", today=TODAY,
         tz="Europe/Moscow", authors={}, categories={},
     )  # fmt: skip
     assert count == "💰 Доходы за сентябрь: 3 записи."
@@ -118,7 +125,7 @@ def test_report_text():
         by_member=[(User(first_name="Герман"), Decimal(30000)),
                    (User(first_name="Вика"), Decimal(16600))],
     )  # fmt: skip
-    assert formatting.report(rep, base_currency="RUB", today=TODAY).splitlines() == [
+    assert formatting.report(rep, RU, base_currency="RUB", today=TODAY).splitlines() == [
         "📊 Отчёт за сентябрь (1–30 сен)",
         f"Доходы: 50{NBSP}000 RUB",
         f"💼 Зарплата — 50{NBSP}000 (100%)",
@@ -152,7 +159,7 @@ def test_report_comparison():
     rep = reports.Report(
         period, Decimal(57000), Decimal(46000), [(food, Decimal(46000))], [], [], previous
     )
-    lines = formatting.report(rep, base_currency="RUB", today=TODAY).splitlines()
+    lines = formatting.report(rep, RU, base_currency="RUB", today=TODAY).splitlines()
     assert f"🛒 Продукты — 46{NBSP}000 (100%, +15%)" in lines
     assert lines[-1] == (f"К прошлому месяцу: расходы +15% (40{NBSP}000 → 46{NBSP}000), доходы −5%")
 

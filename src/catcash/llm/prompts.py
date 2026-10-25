@@ -7,7 +7,7 @@ from typing import Any
 WEEKDAYS_RU = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
 
 RULES = """Правила:
-1. expense — трата: сумма и на что. Категорию выбери из списка; если подходящей нет — «Другое».
+1. expense — трата: сумма и на что. Категорию выбери из списка; если подходящей нет — {default}.
 2. income — доход: сообщение начинается с «+» и после суммы нет слова, обозначающего категорию расходов
    («+50000», «+50000 зарплата», «+1000$ премия»). Категорию дохода выбери из списка категорий доходов;
    если подходящей нет — последняя в списке. Слово после суммы — note.
@@ -24,7 +24,19 @@ RULES = """Правила:
 8. date — только если в тексте есть указание на день: «вчера», «позавчера», «в пятницу»
    (ближайшая прошедшая), «13 октября», «13.10». Дата без года — ближайшая прошедшая.
    Нет указания — null.
-9. note — 1–3 слова о сути траты в именительном падеже, без суммы и даты."""
+9. note — 1–3 слова о сути траты в именительном падеже, без суммы и даты,
+   на языке сообщения пользователя."""
+
+# Ввод — на любом языке, а всё, что модель пишет человеку, — на языке спейса (SPEC 16).
+LANGUAGE_RULE = {
+    "ru": "Сообщения могут быть на любом языке. clarification пиши строго по-русски.",
+    "en": "Сообщения могут быть на любом языке. clarification пиши строго по-английски "
+    "(in English).",
+}
+
+
+def _rules(default_category: str, language: str) -> str:
+    return RULES.replace("{default}", f"«{default_category}»") + "\n" + LANGUAGE_RULE[language]
 
 
 def _header(
@@ -53,8 +65,14 @@ def system_instruction(
     categories: list[str],
     members: list[str],
     income_categories: list[str],
+    default_category: str,
+    language: str,
 ) -> str:
-    return _header(today, tz, base_currency, categories, members, income_categories) + "\n" + RULES
+    return (
+        _header(today, tz, base_currency, categories, members, income_categories)
+        + "\n"
+        + _rules(default_category, language)
+    )
 
 
 def correction_instruction(
@@ -65,6 +83,8 @@ def correction_instruction(
     categories: list[str],
     members: list[str],
     income_categories: list[str],
+    default_category: str,
+    language: str,
     record: dict[str, Any],
 ) -> str:
     return (
@@ -74,7 +94,7 @@ def correction_instruction(
         + "\n\nВерни запись целиком с учётом исправления: поля, которые пользователь не менял, "
         "перенеси из текущей записи без изменений. intent оставь прежним "
         "(expense или income), если пользователь явно не превращает трату в доход или наоборот. "
-        "multiple_records=false, query=null.\n\n" + RULES
+        "multiple_records=false, query=null.\n\n" + _rules(default_category, language)
     )
 
 
@@ -86,18 +106,20 @@ def split_instruction(
     categories: list[str],
     members: list[str],
     income_categories: list[str],
+    default_category: str,
+    language: str,
 ) -> str:
     return (
         _header(today, tz, base_currency, categories, members, income_categories)
         + "\nВ сообщении несколько записей о деньгах. Верни каждую отдельным элементом records "
         "(не больше 10), в порядке, в каком они идут в тексте. intent каждого — expense, "
         "income или allocate; общие для всех слова (дата, валюта) применяй к каждой записи.\n\n"
-        + RULES
+        + _rules(default_category, language)
     )
 
 
 VOICE_TASK = (
-    "Это голосовое сообщение. Сначала дословно расшифруй его в transcript (по-русски, "
+    "Это голосовое сообщение. Сначала дословно расшифруй его в transcript (на языке оригинала, "
     "числа — цифрами), затем разбери расшифровку по правилам ниже, как обычный текст."
 )
 VOICE_USER_TEXT = "Голосовое сообщение во вложении."

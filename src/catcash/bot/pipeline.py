@@ -15,7 +15,8 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import ReplyParameters
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.bot import formatting, keyboards, sending, texts
+from catcash import i18n
+from catcash.bot import formatting, keyboards, sending
 from catcash.bot.ratelimit import RateLimiter, Verdict
 from catcash.config import Settings
 from catcash.db.models import BudgetAllocation, InboundMessage, Space, Transaction, User
@@ -60,9 +61,14 @@ async def allowed(
     log.warning("rate limited", extra={"user_id": author.id, "verdict": verdict.value})
     if verdict is Verdict.WARN:
         await sending.send(
-            bot, space, chat_id, texts.RATE_LIMITED, reply_parameters=_reply_to(message_id)
+            bot, space, chat_id, _t(space).RATE_LIMITED, reply_parameters=_reply_to(message_id)
         )
     return False
+
+
+def _t(space: Space) -> i18n.Texts:
+    """Тексты на языке спейса: всё, что бот пишет в чат спейса (SPEC 16)."""
+    return i18n.get(space.language)
 
 
 def _jsonable(data: dict[str, Any]) -> dict[str, Any]:
@@ -82,6 +88,7 @@ async def render_card(session: AsyncSession, space: Space, tx: Transaction) -> s
     extra = await budgets.extra_balance(session, space.id) if tx.type == "INCOME" else None
     return formatting.transaction_card(
         tx,
+        _t(space),
         category=category,
         author=author.first_name if author else "?",
         base_currency=space.base_currency,
@@ -100,18 +107,18 @@ async def refresh_card(bot: Bot, session: AsyncSession, space: Space, tx: Transa
             text=await render_card(session, space, tx),
             chat_id=tx.source_chat_id,
             message_id=tx.bot_message_id,
-            reply_markup=keyboards.transaction_card(tx.id),
+            reply_markup=keyboards.transaction_card(tx.id, _t(space)),
         )
     except TelegramAPIError as exc:  # «message is not modified», карточку удалили и т.п.
         log.info("card not refreshed", extra={"tx_id": tx.id, "error": type(exc).__name__})
 
 
-async def _mark_card_deleted(bot: Bot, tx: Transaction, name: str) -> None:
+async def _mark_card_deleted(bot: Bot, space: Space, tx: Transaction, name: str) -> None:
     if tx.source_chat_id is None or tx.bot_message_id is None:
         return
     try:
         await bot.edit_message_text(
-            text=formatting.deleted_card(name),
+            text=_t(space).deleted_card(name),
             chat_id=tx.source_chat_id,
             message_id=tx.bot_message_id,
         )
@@ -138,7 +145,7 @@ async def run_parse(
             outcome, response = await parser.parse_voice(
                 deps.llm, deps.settings.gemini_model, ctx, audio
             )
-            text = (outcome.parsed.transcript or "").strip() or texts.VOICE_PLACEHOLDER
+            text = (outcome.parsed.transcript or "").strip() or _t(space).VOICE_PLACEHOLDER
         else:
             outcome, response = await parser.parse_message(
                 deps.llm, deps.settings.gemini_model, ctx, text
@@ -163,7 +170,7 @@ async def run_parse(
         if retry is not None and reports.query_is_valid(retry.parsed.query):
             outcome, response = retry, retry_response
         else:
-            outcome = parser.Outcome("unclear", outcome.parsed, texts.QUESTION_UNCLEAR)
+            outcome = parser.Outcome("unclear", outcome.parsed, _t(space).QUESTION_UNCLEAR)
     return outcome, response, catalog
 
 
@@ -196,7 +203,7 @@ async def _existing(session: AsyncSession, space: Space, inbound: InboundMessage
 
 async def _drop_tx(bot: Bot, session: AsyncSession, space: Space, tx: Transaction, user: User):
     await records.soft_delete(session, space, tx, user.id, datetime.now(UTC))
-    await _mark_card_deleted(bot, tx, user.first_name)
+    await _mark_card_deleted(bot, space, tx, user.first_name)
 
 
 async def _drop_allocation(
@@ -205,7 +212,7 @@ async def _drop_allocation(
     await records.delete_allocation(session, space, allocation, datetime.now(UTC))
     await _edit_quietly(
         bot, allocation.source_chat_id, allocation.bot_message_id,
-        formatting.allocation_deleted(user.first_name),
+        _t(space).allocation_deleted(user.first_name),
     )  # fmt: skip
     await notify_alert(bot, session, space, allocation.source_chat_id, allocation.category_id,
                        datetime.now(UTC))  # fmt: skip
@@ -249,7 +256,7 @@ async def deliver(
                 bot,
                 space,
                 inbound.chat_id,
-                texts.unknown_currency(exc.currency),
+                _t(space).unknown_currency(exc.currency),
                 reply_parameters=reply,
             )
             fields.update(status="unclear", result_kind="unclear")
@@ -263,13 +270,17 @@ async def deliver(
                     await _create(bot, session, space, inbound, author, part, catalog)
                     saved += 1
                     continue
-                problem = part.reply or texts.UNCLEAR
+                problem = part.reply or _t(space).UNCLEAR
             except currency.UnsupportedCurrencyError as exc:
-                problem = texts.unknown_currency(exc.currency)
-            problems.append(texts.split_problem(part.parsed.note, part.parsed.amount, problem))
+                problem = _t(space).unknown_currency(exc.currency)
+            problems.append(_t(space).split_problem(part.parsed.note, part.parsed.amount, problem))
         if problems:
             await sending.send(
-                bot, space, inbound.chat_id, texts.split_not_saved(problems), reply_parameters=reply
+                bot,
+                space,
+                inbound.chat_id,
+                _t(space).split_not_saved(problems),
+                reply_parameters=reply,
             )
         fields.update(status="parsed" if saved else "unclear", result_kind="multiple")
     else:
@@ -282,7 +293,7 @@ async def deliver(
                 timeutil.local_date(inbound.message_sent_at, space.timezone),
             )  # fmt: skip
         else:
-            text = outcome.reply or texts.UNCLEAR
+            text = outcome.reply or _t(space).UNCLEAR
         await sending.send(bot, space, inbound.chat_id, text, reply_parameters=reply)
         if outcome.kind in ("unclear", "multiple"):
             fields.update(status="unclear", result_kind=outcome.kind)
@@ -365,7 +376,7 @@ async def _create(
             inbound.chat_id,
             await render_allocation_card(session, space, allocation),
             reply_parameters=_reply_to(inbound.message_id),
-            reply_markup=keyboards.allocation_card(allocation.id),
+            reply_markup=keyboards.allocation_card(allocation.id, _t(space)),
         )
         await budgets_repo.update_allocation(
             session, space.id, allocation.id, bot_message_id=card.message_id
@@ -383,20 +394,24 @@ async def _create(
         inbound.chat_id,
         await render_card(session, space, tx),
         reply_parameters=_reply_to(inbound.message_id),
-        reply_markup=keyboards.transaction_card(tx.id),
+        reply_markup=keyboards.transaction_card(tx.id, _t(space)),
     )
     await transactions_repo.update_fields(session, space.id, tx.id, bot_message_id=card.message_id)
     if tx.type == "EXPENSE":
         await notify_alert(bot, session, space, inbound.chat_id, tx.category_id, tx.spent_at)
 
 
-async def budget_text(session: AsyncSession, space: Space) -> str:
-    """/budget: бюджет открытого периода по категориям и экстра-баланс (SPEC 8.9)."""
+async def budget_text(session: AsyncSession, space: Space, t: i18n.Texts | None = None) -> str:
+    """/budget: бюджет открытого периода по категориям и экстра-баланс (SPEC 8.9).
+
+    t — язык ответа, если он не язык спейса (семейный бюджет в личке, /family).
+    """
     now = datetime.now(UTC)
     period = await budgets.ensure_open_period(session, space, now)
     summary = await budgets.period_summary(session, space, period)
     return formatting.budget_report(
         summary,
+        t or _t(space),
         tz=space.timezone,
         base_currency=space.base_currency,
         extra_balance=await budgets.extra_balance(session, space.id),
@@ -415,6 +430,7 @@ async def answer_text(session: AsyncSession, space: Space, query: Query, today: 
     categories = {c.id: c for c in await categories_repo.list_all(session, space.id)}
     return formatting.query_answer(
         answer,
+        _t(space),
         base_currency=space.base_currency,
         today=today,
         tz=space.timezone,
@@ -435,6 +451,7 @@ async def render_allocation_card(
     )
     return formatting.allocation_card(
         allocation,
+        _t(space),
         category=category,
         author=author.first_name if author else "?",
         base_currency=space.base_currency,
@@ -452,7 +469,7 @@ async def refresh_allocation_card(
         allocation.source_chat_id,
         allocation.bot_message_id,
         await render_allocation_card(session, space, allocation),
-        keyboards.allocation_card(allocation.id),
+        keyboards.allocation_card(allocation.id, _t(space)),
     )
 
 
@@ -486,6 +503,7 @@ async def notify_alert(
         space,
         chat_id,
         formatting.alert(
+            _t(space),
             category=alert.category,
             threshold=alert.threshold,
             budget=alert.budget,
@@ -521,7 +539,7 @@ async def _parse_inbound(
         session, deps, space, inbound.text, inbound.message_sent_at, audio=audio
     )
     if result is not None and audio is not None:
-        transcript = (result[0].parsed.transcript or "").strip() or texts.VOICE_PLACEHOLDER
+        transcript = (result[0].parsed.transcript or "").strip() or _t(space).VOICE_PLACEHOLDER
         await inbound_repo.update_fields(session, space.id, inbound.id, text=transcript)
         inbound.text = transcript
     return result
@@ -538,7 +556,11 @@ async def process_inbound(
     result = await _parse_inbound(bot, session, deps, space, inbound)
     if result is None:
         wait = await sending.send(
-            bot, space, inbound.chat_id, texts.WAIT, reply_parameters=_reply_to(inbound.message_id)
+            bot,
+            space,
+            inbound.chat_id,
+            _t(space).WAIT,
+            reply_parameters=_reply_to(inbound.message_id),
         )
         await inbound_repo.update_fields(
             session, space.id, inbound.id,
@@ -563,7 +585,7 @@ async def handle_message(
 ) -> None:
     if len(text) > parser.MAX_TEXT_LENGTH:
         await sending.send(
-            bot, space, chat_id, texts.TOO_LONG, reply_parameters=_reply_to(message_id)
+            bot, space, chat_id, _t(space).TOO_LONG, reply_parameters=_reply_to(message_id)
         )
         return
     if not await allowed(bot, deps, space, author, chat_id, message_id):
@@ -598,7 +620,7 @@ async def handle_voice(
     """Голосовое до минуты — в Gemini тем же запросом (SPEC 14.1)."""
     if duration > MAX_VOICE_SECONDS:
         await sending.send(
-            bot, space, chat_id, texts.VOICE_TOO_LONG, reply_parameters=_reply_to(message_id)
+            bot, space, chat_id, _t(space).VOICE_TOO_LONG, reply_parameters=_reply_to(message_id)
         )
         return
     if not await allowed(bot, deps, space, author, chat_id, message_id):
@@ -609,7 +631,7 @@ async def handle_voice(
         user_id=author.id,
         chat_id=chat_id,
         message_id=message_id,
-        text=texts.VOICE_PLACEHOLDER,
+        text=_t(space).VOICE_PLACEHOLDER,
         message_sent_at=sent_at,
         input_kind="voice",
         voice_file_id=file_id,
@@ -641,7 +663,7 @@ async def handle_edited(
         return
     if len(text) > parser.MAX_TEXT_LENGTH:
         await sending.send(
-            bot, space, chat_id, texts.TOO_LONG, reply_parameters=_reply_to(message_id)
+            bot, space, chat_id, _t(space).TOO_LONG, reply_parameters=_reply_to(message_id)
         )
         return
     if not await allowed(bot, deps, space, author, chat_id, message_id):
@@ -683,15 +705,15 @@ async def handle_correction(
             deps.llm, deps.settings.gemini_model, ctx, snapshot, text
         )
     except LLMError:
-        await sending.send(bot, space, chat_id, texts.CORRECTION_FAILED, reply_parameters=reply)
+        await sending.send(bot, space, chat_id, _t(space).CORRECTION_FAILED, reply_parameters=reply)
         return
     if outcome.kind in ("unclear", "multiple"):
         await sending.send(
-            bot, space, chat_id, outcome.reply or texts.UNCLEAR, reply_parameters=reply
+            bot, space, chat_id, outcome.reply or _t(space).UNCLEAR, reply_parameters=reply
         )
         return
     if outcome.kind != ("allocation" if is_allocation else "record"):
-        await sending.send(bot, space, chat_id, texts.TYPE_CHANGE, reply_parameters=reply)
+        await sending.send(bot, space, chat_id, _t(space).TYPE_CHANGE, reply_parameters=reply)
         return
     try:
         if isinstance(record, BudgetAllocation):
@@ -705,11 +727,11 @@ async def handle_correction(
                 editor_id=editor.id, now=now, fallback_currency=record.original_currency,
             )  # fmt: skip
     except records.RecordTypeChangeError:
-        await sending.send(bot, space, chat_id, texts.TYPE_CHANGE, reply_parameters=reply)
+        await sending.send(bot, space, chat_id, _t(space).TYPE_CHANGE, reply_parameters=reply)
         return
     except currency.UnsupportedCurrencyError as exc:
         await sending.send(
-            bot, space, chat_id, texts.unknown_currency(exc.currency), reply_parameters=reply
+            bot, space, chat_id, _t(space).unknown_currency(exc.currency), reply_parameters=reply
         )
         return
     if isinstance(record, BudgetAllocation):
@@ -741,7 +763,7 @@ async def retry_inbound(
         try:
             if inbound.wait_message_id is not None:
                 await bot.edit_message_text(
-                    text=texts.PARSE_FAILED,
+                    text=_t(space).PARSE_FAILED,
                     chat_id=inbound.chat_id,
                     message_id=inbound.wait_message_id,
                 )
@@ -750,7 +772,7 @@ async def retry_inbound(
                     bot,
                     space,
                     inbound.chat_id,
-                    texts.PARSE_FAILED,
+                    _t(space).PARSE_FAILED,
                     reply_parameters=_reply_to(inbound.message_id),
                 )
         except TelegramAPIError:

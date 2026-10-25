@@ -66,6 +66,7 @@ async def parse_context(
         default_income_category=catalog.default("income").name,
         members=catalog.members if space.type == "family" else [],
         supported_currencies=await currency.supported_currencies(session),
+        language=space.language,
     )
 
 

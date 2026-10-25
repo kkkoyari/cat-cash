@@ -9,10 +9,11 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.bot import formatting, keyboards, sending, texts
+from catcash.bot import formatting, keyboards, sending
 from catcash.bot.callback_data import SettingsCb
 from catcash.bot.filters import CURRENCY_RE, PendingInputFilter
 from catcash.db.models import PendingInput, Space, User
+from catcash.i18n import Texts
 from catcash.repositories import budgets as budgets_repo
 from catcash.repositories import categories as categories_repo
 from catcash.repositories import pending_inputs
@@ -26,13 +27,13 @@ PENDING_ALERTS = "alert_rules"
 PENDING_TTL = timedelta(minutes=10)
 
 
-def _space_name(space: Space) -> str:
-    return "личный бюджет" if space.type == "personal" else f"«{space.name}»"
+def _space_name(space: Space, t: Texts) -> str:
+    return t.PERSONAL_BUDGET if space.type == "personal" else f"«{space.name}»"
 
 
-async def _menu_text(session: AsyncSession, space: Space) -> str:
-    return texts.settings_menu(
-        _space_name(space),
+async def _menu_text(session: AsyncSession, space: Space, t: Texts) -> str:
+    return t.settings_menu(
+        _space_name(space, t),
         space.base_currency,
         space.timezone,
         space.month_start_day,
@@ -41,7 +42,7 @@ async def _menu_text(session: AsyncSession, space: Space) -> str:
     )
 
 
-async def _categories_text(session: AsyncSession, space: Space) -> str:
+async def _categories_text(session: AsyncSession, space: Space, t: Texts) -> str:
     categories = await categories_repo.list_all(session, space.id)
 
     def labels(kind: str) -> list[str]:
@@ -51,34 +52,34 @@ async def _categories_text(session: AsyncSession, space: Space) -> str:
             if c.kind == kind and not c.is_archived
         ]
 
-    return texts.categories_list(
+    return t.categories_list(
         labels("expense"), labels("income"), sum(c.is_archived for c in categories)
     )
 
 
-async def _currency_choice(session: AsyncSession, space: Space, code: str) -> tuple[str, object]:
+async def _currency_choice(
+    session: AsyncSession, space: Space, code: str, t: Texts
+) -> tuple[str, object]:
     """Текст и клавиатура после выбора валюты: подтверждение пересчёта или сразу смена."""
     code = code.upper()
     if code == space.base_currency:
-        return texts.base_currency_same(code), keyboards.settings_menu()
+        return t.base_currency_same(code), keyboards.settings_menu(t)
     if not await currency.is_known(session, code):
-        return texts.unknown_currency(code), keyboards.settings_currency()
+        return t.unknown_currency(code), keyboards.settings_currency(t)
     count = await currency.count_records(session, space.id)
     if count:
-        return texts.confirm_recalc(space.base_currency, code, count), keyboards.confirm_recalc(
-            code
-        )
-    return await _apply(session, space, code)
+        return t.confirm_recalc(space.base_currency, code, count), keyboards.confirm_recalc(code, t)
+    return await _apply(session, space, code, t)
 
 
-async def _apply(session: AsyncSession, space: Space, code: str) -> tuple[str, object]:
+async def _apply(session: AsyncSession, space: Space, code: str, t: Texts) -> tuple[str, object]:
     try:
         async with session.begin_nested():  # при нехватке курса откатываем только пересчёт
             count = await currency.change_base_currency(session, space, code)
     except currency.UnsupportedCurrencyError as exc:
         await session.refresh(space)
-        return texts.no_rate(exc.currency), keyboards.settings_menu()
-    return texts.base_currency_changed(code, count), keyboards.settings_menu()
+        return t.no_rate(exc.currency), keyboards.settings_menu(t)
+    return t.base_currency_changed(code, count), keyboards.settings_menu(t)
 
 
 async def _ask(
@@ -107,11 +108,27 @@ async def _ask(
     )
 
 
-async def cmd_settings(message: Message, session: AsyncSession, space: Space | None) -> None:
+async def cmd_settings(
+    message: Message, session: AsyncSession, space: Space | None, t: Texts
+) -> None:
     if space is None:
-        await message.answer(texts.NEED_START)
+        await message.answer(t.NEED_START)
         return
-    await message.answer(await _menu_text(session, space), reply_markup=keyboards.settings_menu())
+    await message.answer(
+        await _menu_text(session, space, t), reply_markup=keyboards.settings_menu(t)
+    )
+
+
+async def show_categories(
+    message: Message, session: AsyncSession, space: Space | None, t: Texts
+) -> None:
+    """Раздел «Категории» без главного меню настроек — кнопка нижнего меню (SPEC 16)."""
+    if space is None:
+        await message.answer(t.NEED_START)
+        return
+    await message.answer(
+        await _categories_text(session, space, t), reply_markup=keyboards.settings_categories(t)
+    )
 
 
 async def on_settings(
@@ -121,14 +138,15 @@ async def on_settings(
     user: User,
     space: Space | None,
     bot: Bot,
+    t: Texts,
 ) -> None:
     if space is None:
-        await query.answer(texts.NOT_YOUR_BUDGET, show_alert=True)
+        await query.answer(t.NOT_YOUR_BUDGET, show_alert=True)
         return
     try:
         await context.require_member(session, user.id, space.id)
     except context.NotAMemberError:
-        await query.answer(texts.NOT_YOUR_BUDGET, show_alert=True)
+        await query.answer(t.NOT_YOUR_BUDGET, show_alert=True)
         return
     message = query.message if isinstance(query.message, Message) else None
     await query.answer()
@@ -140,53 +158,56 @@ async def on_settings(
     ask_template = False
     match callback_data.action:
         case "menu":
-            text, markup = await _menu_text(session, space), keyboards.settings_menu()
+            text, markup = await _menu_text(session, space, t), keyboards.settings_menu(t)
         case "cur":
-            text, markup = texts.CHOOSE_BASE_CURRENCY, keyboards.settings_currency()
+            text, markup = t.CHOOSE_BASE_CURRENCY, keyboards.settings_currency(t)
         case "set" if CURRENCY_RE.match(callback_data.value):
-            text, markup = await _currency_choice(session, space, callback_data.value)
+            text, markup = await _currency_choice(session, space, callback_data.value, t)
         case "confirm" if CURRENCY_RE.match(callback_data.value):
-            text, markup = await _apply(session, space, callback_data.value.upper())
+            text, markup = await _apply(session, space, callback_data.value.upper(), t)
         case "other":
             await _ask(
                 bot, session, user, space, message.chat.id, PENDING_SETTINGS_CURRENCY,
-                texts.ASK_CURRENCY_CODE, "KZT",
+                t.ASK_CURRENCY_CODE, "KZT",
             )  # fmt: skip
             return
         case "budget":
             items = await budgets.template(session, space)
             text, markup = (
-                formatting.budget_template(items, space.base_currency),
-                keyboards.settings_menu(),
+                formatting.budget_template(items, space.base_currency, t),
+                keyboards.settings_menu(t),
             )
             ask_template = True
         case "tz":
-            text, markup = texts.CHOOSE_TIMEZONE, keyboards.settings_timezones()
+            text, markup = t.CHOOSE_TIMEZONE, keyboards.settings_timezones(t)
         case "tz_set":
             try:
                 await spaces.set_space_timezone(session, space, user, callback_data.value)
             except spaces.SettingsInputError as exc:
-                await message.answer(str(exc))
+                await message.answer(t.settings_error(exc.code, exc.value))
                 return
-            text = texts.timezone_set(callback_data.value)
-            markup = keyboards.settings_menu()
+            text = t.timezone_set(callback_data.value)
+            markup = keyboards.settings_menu(t)
         case "msd":
-            text, markup = texts.CHOOSE_MONTH_DAY, keyboards.settings_month_days()
+            text, markup = t.CHOOSE_MONTH_DAY, keyboards.settings_month_days(t)
         case "msd_set" if callback_data.value.isdigit():
             try:
                 await spaces.set_month_start_day(session, space, int(callback_data.value))
             except spaces.SettingsInputError as exc:
-                await message.answer(str(exc))
+                await message.answer(t.settings_error(exc.code, exc.value))
                 return
-            text = texts.month_day_set(int(callback_data.value))
-            markup = keyboards.settings_menu()
+            text = t.month_day_set(int(callback_data.value))
+            markup = keyboards.settings_menu(t)
         case "cats":
-            text, markup = await _categories_text(session, space), keyboards.settings_categories()
+            text, markup = (
+                await _categories_text(session, space, t),
+                keyboards.settings_categories(t),
+            )
         case "cat_add" | "cat_add_income":
             kind = "income" if callback_data.action == "cat_add_income" else "expense"
             await _ask(
                 bot, session, user, space, message.chat.id, PENDING_CATEGORY_ADD,
-                texts.ASK_CATEGORY_NAME, "🐱 Кот", payload={"kind": kind},
+                t.ASK_CATEGORY_NAME, t.CATEGORY_PLACEHOLDER, payload={"kind": kind},
             )  # fmt: skip
             return
         case "cat_ren" | "cat_arch":
@@ -194,12 +215,12 @@ async def on_settings(
             if callback_data.action == "cat_arch":
                 categories = [c for c in categories if not c.is_default]
             pick = "cat_ren_pick" if callback_data.action == "cat_ren" else "cat_arch_pick"
-            text = texts.CHOOSE_CATEGORY
-            markup = keyboards.settings_category_pick(categories, pick)
+            text = t.CHOOSE_CATEGORY
+            markup = keyboards.settings_category_pick(categories, pick, t)
         case "cat_ren_pick" if callback_data.value.isdigit():
             await _ask(
                 bot, session, user, space, message.chat.id, PENDING_CATEGORY_RENAME,
-                texts.ASK_CATEGORY_RENAME, "🐱 Кот",
+                t.ASK_CATEGORY_RENAME, t.CATEGORY_PLACEHOLDER,
                 payload={"category_id": int(callback_data.value)},
             )  # fmt: skip
             return
@@ -207,23 +228,25 @@ async def on_settings(
             try:
                 category = await spaces.archive_category(session, space, int(callback_data.value))
             except spaces.SettingsInputError as exc:
-                await message.answer(str(exc))
+                await message.answer(t.settings_error(exc.code, exc.value))
                 return
             label = f"{category.emoji} {category.name}".strip()
-            text = texts.category_archived(label) + "\n\n" + await _categories_text(session, space)
-            markup = keyboards.settings_categories()
+            text = t.category_archived(label) + "\n\n" + await _categories_text(session, space, t)
+            markup = keyboards.settings_categories(t)
         case "alerts":
             await _ask(
                 bot, session, user, space, message.chat.id, PENDING_ALERTS,
-                texts.ASK_ALERTS, "80, 100",
+                t.ASK_ALERTS, "80, 100",
             )  # fmt: skip
             return
         case "weekly":
             enabled = await spaces.toggle_weekly_report(session, space)
-            text = texts.weekly_set(enabled) + "\n\n" + await _menu_text(session, space)
-            markup = keyboards.settings_menu()
+            text = t.weekly_set(enabled) + "\n\n" + await _menu_text(session, space, t)
+            markup = keyboards.settings_menu(t)
+        case "lang":
+            text, markup = t.CHOOSE_LANGUAGE, keyboards.language_choice()
         case "close":
-            text = texts.SETTINGS_CLOSED
+            text = t.SETTINGS_CLOSED
         case _:
             return
     try:
@@ -233,7 +256,7 @@ async def on_settings(
     if ask_template:  # ForceReply — последним сообщением, чтобы на него было удобно ответить
         await _ask(
             bot, session, user, space, message.chat.id, PENDING_BUDGET_TEMPLATE,
-            texts.TEMPLATE_PROMPT, "Продукты 40000",
+            t.TEMPLATE_PROMPT, t.TEMPLATE_PLACEHOLDER,
         )  # fmt: skip
 
 
@@ -244,6 +267,7 @@ async def on_currency_code(
     user: User,
     space: Space | None,
     bot: Bot,
+    t: Texts,
 ) -> None:
     code = (message.text or "").strip()
     if space is None or pending.space_id != space.id:
@@ -251,11 +275,11 @@ async def on_currency_code(
     if not CURRENCY_RE.match(code):
         await _ask(
             bot, session, user, space, message.chat.id, PENDING_SETTINGS_CURRENCY,
-            texts.BAD_CURRENCY_CODE, "KZT",
+            t.BAD_CURRENCY_CODE, "KZT",
         )  # fmt: skip
         return
     await pending_inputs.remove(session, user.id, message.chat.id)
-    text, markup = await _currency_choice(session, space, code)
+    text, markup = await _currency_choice(session, space, code, t)
     await message.answer(text, reply_markup=markup)  # type: ignore[arg-type]
 
 
@@ -266,6 +290,7 @@ async def on_budget_template(
     user: User,
     space: Space | None,
     bot: Bot,
+    t: Texts,
 ) -> None:
     """Шаблон бюджета текстом: заменяет budget_defaults, действует со следующего периода."""
     if space is None or pending.space_id != space.id:
@@ -275,20 +300,22 @@ async def on_budget_template(
     if parsed.clear:
         await pending_inputs.remove(session, user.id, message.chat.id)
         await budgets.replace_template(session, space, {})
-        await message.answer(texts.TEMPLATE_CLEARED)
+        await message.answer(t.TEMPLATE_CLEARED)
         return
     if not parsed.amounts:
-        reply = texts.template_errors(parsed.errors) if parsed.errors else texts.TEMPLATE_NOTHING
+        reply = t.template_errors(parsed.errors) if parsed.errors else t.TEMPLATE_NOTHING
         await _ask(
             bot, session, user, space, message.chat.id, PENDING_BUDGET_TEMPLATE,
-            reply, "Продукты 40000",
+            reply, t.TEMPLATE_PLACEHOLDER,
         )  # fmt: skip
         return
     await pending_inputs.remove(session, user.id, message.chat.id)
     await budgets.replace_template(session, space, parsed.amounts)
-    answer = formatting.budget_template(await budgets.template(session, space), space.base_currency)
+    answer = formatting.budget_template(
+        await budgets.template(session, space), space.base_currency, t
+    )
     if parsed.errors:
-        answer += "\n\n" + texts.template_errors(parsed.errors)
+        answer += "\n\n" + t.template_errors(parsed.errors)
     await message.answer(answer)
 
 
@@ -299,6 +326,7 @@ async def on_text_setting(
     user: User,
     space: Space | None,
     bot: Bot,
+    t: Texts,
 ) -> None:
     """Категории и пороги алертов текстом; ошибка — переспрос новым приглашением."""
     if space is None or pending.space_id != space.id:
@@ -309,18 +337,19 @@ async def on_text_setting(
             case "category_add":
                 kind = pending.payload.get("kind", "expense")
                 category = await spaces.add_category(session, space, text, kind)
-                answer = texts.category_added(f"{category.emoji} {category.name}".strip())
+                answer = t.category_added(f"{category.emoji} {category.name}".strip())
             case "category_rename":
                 category = await spaces.rename_category(
                     session, space, int(pending.payload["category_id"]), text
                 )
-                answer = texts.category_renamed(f"{category.emoji} {category.name}".strip())
+                answer = t.category_renamed(f"{category.emoji} {category.name}".strip())
             case _:
-                answer = texts.alerts_set(await spaces.set_alert_thresholds(session, space, text))
+                answer = t.alerts_set(await spaces.set_alert_thresholds(session, space, text))
     except spaces.SettingsInputError as exc:
-        placeholder = "80, 100" if pending.kind == PENDING_ALERTS else "🐱 Кот"
+        placeholder = "80, 100" if pending.kind == PENDING_ALERTS else t.CATEGORY_PLACEHOLDER
+        error = t.settings_error(exc.code, exc.value)
         await _ask(
-            bot, session, user, space, message.chat.id, pending.kind, str(exc), placeholder,
+            bot, session, user, space, message.chat.id, pending.kind, error, placeholder,
             payload={k: v for k, v in pending.payload.items() if k != "prompt_message_id"},
         )  # fmt: skip
         return

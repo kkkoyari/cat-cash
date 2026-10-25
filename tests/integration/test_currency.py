@@ -7,11 +7,11 @@ import pytest
 from aiogram.types import User
 from sqlalchemy import select
 
-from catcash.bot import texts
 from catcash.bot.app import build_dispatcher
 from catcash.bot.callback_data import SettingsCb
 from catcash.config import Settings
 from catcash.db.models import CurrencyRate, Space, SpaceMember, Transaction
+from catcash.i18n import ru as texts
 from catcash.scheduler import jobs
 from catcash.services import context, currency, spaces, timeutil
 from catcash.services.spaces import SpaceDefaults

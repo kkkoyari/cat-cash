@@ -42,8 +42,12 @@ def _now() -> Mapped[datetime]:
     return mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+LANGUAGE_CHECK = "language IN ('ru','en')"
+
+
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (CheckConstraint(LANGUAGE_CHECK, name="language"),)
 
     id: Mapped[int] = _id()
     telegram_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, unique=True)
@@ -51,6 +55,11 @@ class User(Base):
     username: Mapped[str | None] = mapped_column(Text)
     language_code: Mapped[str | None] = mapped_column(Text)
     timezone: Mapped[str] = mapped_column(Text, nullable=False)
+    # Язык интерфейса (SPEC 16): ставится по language_code при первом контакте, дальше — /lang.
+    language: Mapped[str] = mapped_column(Text, nullable=False, server_default=sql_text("'ru'"))
+    # На каком языке пользователю последний раз отправлено нижнее меню; NULL — ещё не видел.
+    # Отличается от language — бот один раз присылает меню заново (SPEC 16).
+    menu_language: Mapped[str | None] = mapped_column(Text)
     # Циклическая ссылка users <-> spaces: FK создаётся отдельным шагом миграции.
     personal_space_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("spaces.id", use_alter=True)
@@ -65,6 +74,7 @@ class Space(Base):
         CheckConstraint("month_start_day BETWEEN 1 AND 28", name="month_start_day"),
         CheckConstraint("status IN ('active','archived')", name="status"),
         CheckConstraint("(type = 'personal') = (telegram_chat_id IS NULL)", name="chat_id_by_type"),
+        CheckConstraint(LANGUAGE_CHECK, name="language"),
     )
 
     id: Mapped[int] = _id()
@@ -83,6 +93,8 @@ class Space(Base):
     status: Mapped[str] = mapped_column(Text, nullable=False, server_default=sql_text("'active'"))
     # Рабочий топик группы с топиками (SPEC 14.2): message_thread_id, General — 1; NULL — не выбран.
     topic_id: Mapped[int | None] = mapped_column(BigInteger)
+    # Язык чата спейса: сообщения бота, стартовые категории (SPEC 16). Личный — как у владельца.
+    language: Mapped[str] = mapped_column(Text, nullable=False, server_default=sql_text("'ru'"))
     created_at: Mapped[datetime] = _now()
 
 
@@ -119,6 +131,9 @@ class Category(Base):
     is_archived: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=sql_text("false")
     )
+    # Ключ стартовой категории (groceries, salary, …): по нему название переводится при смене
+    # языка (SPEC 16). NULL — категория пользователя или переименованная стартовая.
+    default_key: Mapped[str | None] = mapped_column(Text)
 
 
 Index(
