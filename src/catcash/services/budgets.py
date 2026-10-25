@@ -164,7 +164,7 @@ async def category_status(
 TEMPLATE_LINE = re.compile(
     r"^(?P<name>.*?[^\s:—–-])\s*[:—–-]?\s+(?P<amount>\d[\d  ]*(?:[.,]\d{1,2})?)$"
 )
-CLEAR_WORDS = {"очистить", "очисти", "удалить", "нет"}
+CLEAR_WORDS = {"очистить", "очисти", "удалить", "нет", "clear", "delete", "none"}
 
 
 @dataclass(frozen=True)

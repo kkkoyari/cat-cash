@@ -7,9 +7,10 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.bot import formatting, keyboards, pipeline, texts
+from catcash.bot import keyboards, pipeline
 from catcash.bot.callback_data import AllocationCb, TxCb
 from catcash.db.models import Space, User
+from catcash.i18n import Texts
 from catcash.repositories import budgets as budgets_repo
 from catcash.repositories import categories as categories_repo
 from catcash.repositories import transactions as transactions_repo
@@ -23,6 +24,7 @@ async def on_tx(
     user: User,
     space: Space | None,
     bot: Bot,
+    t: Texts,
 ) -> None:
     tx = (
         await transactions_repo.get(session, space.id, callback_data.id)
@@ -30,15 +32,15 @@ async def on_tx(
         else None
     )
     if space is None or tx is None:
-        await query.answer(texts.NOT_YOUR_BUDGET, show_alert=True)
+        await query.answer(t.NOT_YOUR_BUDGET, show_alert=True)
         return
     try:
         await context.require_member(session, user.id, space.id)
     except context.NotAMemberError:
-        await query.answer(texts.NOT_YOUR_BUDGET, show_alert=True)
+        await query.answer(t.NOT_YOUR_BUDGET, show_alert=True)
         return
     if tx.deleted_at is not None:
-        await query.answer(texts.ALREADY_DELETED)
+        await query.answer(t.ALREADY_DELETED)
         return
     message = query.message if isinstance(query.message, Message) else None
 
@@ -49,7 +51,7 @@ async def on_tx(
                 categories = await categories_repo.list_active(session, space.id, kind)
                 if message:
                     await message.edit_reply_markup(
-                        reply_markup=keyboards.transaction_categories(tx.id, categories)
+                        reply_markup=keyboards.transaction_categories(tx.id, categories, t)
                     )
             case "cat":
                 if await records.set_category(
@@ -63,11 +65,13 @@ async def on_tx(
                         )  # fmt: skip
             case "cancel":
                 if message:
-                    await message.edit_reply_markup(reply_markup=keyboards.transaction_card(tx.id))
+                    await message.edit_reply_markup(
+                        reply_markup=keyboards.transaction_card(tx.id, t)
+                    )
             case "del":
                 await records.soft_delete(session, space, tx, user.id, datetime.now(UTC))
                 if message:
-                    await message.edit_text(formatting.deleted_card(user.first_name))
+                    await message.edit_text(t.deleted_card(user.first_name))
     except TelegramAPIError:
         pass  # карточка уже изменена или удалена
     await query.answer()
@@ -80,6 +84,7 @@ async def on_allocation(
     user: User,
     space: Space | None,
     bot: Bot,
+    t: Texts,
 ) -> None:
     allocation = (
         await budgets_repo.get_allocation(session, space.id, callback_data.id)
@@ -87,22 +92,22 @@ async def on_allocation(
         else None
     )
     if space is None or allocation is None:
-        await query.answer(texts.NOT_YOUR_BUDGET, show_alert=True)
+        await query.answer(t.NOT_YOUR_BUDGET, show_alert=True)
         return
     try:
         await context.require_member(session, user.id, space.id)
     except context.NotAMemberError:
-        await query.answer(texts.NOT_YOUR_BUDGET, show_alert=True)
+        await query.answer(t.NOT_YOUR_BUDGET, show_alert=True)
         return
     if allocation.deleted_at is not None:
-        await query.answer(texts.ALREADY_DELETED)
+        await query.answer(t.ALREADY_DELETED)
         return
     if callback_data.action == "del":
         await records.delete_allocation(session, space, allocation, datetime.now(UTC))
         message = query.message if isinstance(query.message, Message) else None
         if message:
             try:
-                await message.edit_text(formatting.allocation_deleted(user.first_name))
+                await message.edit_text(t.allocation_deleted(user.first_name))
             except TelegramAPIError:
                 pass
         # бюджет категории уменьшился — мог перейти порог (SPEC 8.7)

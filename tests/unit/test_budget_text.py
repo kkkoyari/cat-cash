@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from catcash.bot import formatting
 from catcash.db.models import BudgetAllocation, BudgetPeriod, Category
+from catcash.i18n import ru as RU
 from catcash.services import alerts, budgets
 
 NBSP = " "
@@ -37,13 +38,13 @@ def test_alert_suggestion_matches_spec_example():
 
 
 def test_period_labels():
-    assert formatting.period_range(OCTOBER, "Europe/Moscow") == "1–31 окт"
+    assert formatting.period_range(OCTOBER, "Europe/Moscow", RU) == "1–31 окт"
     assert formatting.period_month(OCTOBER, "Europe/Moscow") == 10
     shifted = BudgetPeriod(
         period_start=datetime(2026, 9, 24, 21, tzinfo=UTC),
         period_end=datetime(2026, 10, 24, 21, tzinfo=UTC),
     )
-    assert formatting.period_range(shifted, "Europe/Moscow") == "25 сен – 24 окт"
+    assert formatting.period_range(shifted, "Europe/Moscow", RU) == "25 сен – 24 окт"
     assert formatting.period_month(shifted, "Europe/Moscow") == 10
 
 
@@ -52,7 +53,7 @@ def test_allocation_card_matches_spec():
         original_amount=Decimal("2000"), original_currency="RUB", base_amount=Decimal("2000")
     )
     card = formatting.allocation_card(
-        allocation, category=FOOD, author="Герман", base_currency="RUB", month=10,
+        allocation, RU, category=FOOD, author="Герман", base_currency="RUB", month=10,
         category_budget=Decimal("42000"), extra_balance=Decimal("46000"),
     )  # fmt: skip
     assert card.splitlines() == [
@@ -60,7 +61,7 @@ def test_allocation_card_matches_spec():
         f"   Бюджет категории: 42{NBSP}000 RUB · Экстра-баланс: 46{NBSP}000 RUB",
     ]
     negative = formatting.allocation_card(
-        allocation, category=FOOD, author="Герман", base_currency="RUB", month=10,
+        allocation, RU, category=FOOD, author="Герман", base_currency="RUB", month=10,
         category_budget=Decimal("42000"), extra_balance=Decimal("-500"),
     )  # fmt: skip
     assert negative.splitlines()[-1] == "⚠ Экстра-баланс ушёл в минус"
@@ -69,13 +70,13 @@ def test_allocation_card_matches_spec():
 def test_alert_texts_match_spec():
     common = dict(category=FOOD, budget=Decimal("42000"), suggestion=Decimal("5000"),
                   extra_balance=Decimal("46000"), base_currency="RUB")  # fmt: skip
-    text = formatting.alert(threshold=80, spent=Decimal("33600"), pct=80, **common)
+    text = formatting.alert(RU, threshold=80, spent=Decimal("33600"), pct=80, **common)
     assert text.splitlines() == [
         f"⚠ 🛒 Продукты: потрачено 33{NBSP}600 из 42{NBSP}000 RUB (80%).",
         f"Можно добавить из экстра-баланса: «+5{NBSP}000 продукты». "
         f"Экстра-баланс: 46{NBSP}000 RUB.",
     ]
-    over = formatting.alert(threshold=100, spent=Decimal("43000"), pct=102, **common)
+    over = formatting.alert(RU, threshold=100, spent=Decimal("43000"), pct=102, **common)
     assert over.startswith("🔴 Лимит превышен: 🛒 Продукты: потрачено")
 
 
@@ -93,7 +94,7 @@ def test_budget_report():
         [(FOOD, 40000, 2000, 31200), (TAXI, 10000, 0, 10600)], unbudgeted=[(HOME, 3000)]
     )
     report = formatting.budget_report(
-        summary, tz="Europe/Moscow", base_currency="RUB", extra_balance=Decimal("46000")
+        summary, RU, tz="Europe/Moscow", base_currency="RUB", extra_balance=Decimal("46000")
     )
     assert report.splitlines() == [
         f"Бюджет октября (1–31 окт): 52{NBSP}000 RUB",
@@ -108,7 +109,7 @@ def test_budget_report():
 def test_budget_report_without_template():
     summary = _summary([], unbudgeted=[(HOME, 3000)])
     report = formatting.budget_report(
-        summary, tz="Europe/Moscow", base_currency="RUB", extra_balance=Decimal("-3000")
+        summary, RU, tz="Europe/Moscow", base_currency="RUB", extra_balance=Decimal("-3000")
     )
     assert report.splitlines()[0] == "Бюджет октября (1–31 окт) не задан."
     assert report.splitlines()[-1] == "Задать бюджет по категориям — /settings → Бюджет."
@@ -121,14 +122,16 @@ def test_month_summary_texts():
     )
     closed = _summary([(FOOD, 102000, 0, 96300)])
     roll = budgets.RollResult(closed, november, Decimal("100000"), Decimal("51700"))
-    assert formatting.month_summary(roll, tz="Europe/Moscow", base_currency="RUB").splitlines() == [
+    assert formatting.month_summary(
+        roll, RU, tz="Europe/Moscow", base_currency="RUB"
+    ).splitlines() == [
         f"📊 Итог октября: потрачено 96{NBSP}300 из 102{NBSP}000 RUB.",
         f"Остаток 5{NBSP}700 RUB ушёл в экстра-баланс → 51{NBSP}700 RUB.",
         f"Бюджет ноября: 100{NBSP}000 RUB (по шаблону).",
     ]
     over = budgets.RollResult(_summary([(FOOD, 10000, 0, 13200)]), november, Decimal(0),
                               Decimal("-3200"))  # fmt: skip
-    lines = formatting.month_summary(over, tz="Europe/Moscow", base_currency="RUB").splitlines()
+    lines = formatting.month_summary(over, RU, tz="Europe/Moscow", base_currency="RUB").splitlines()
     assert lines[1] == f"Перерасход 3{NBSP}200 RUB списан с экстра-баланса → −3{NBSP}200 RUB."
     assert lines[2] == "Бюджет ноября не задан — /settings → Бюджет."
 
@@ -145,7 +148,7 @@ def test_forecast_factor():
 def test_budget_report_with_forecast():
     summary = _summary([(FOOD, 40000, 0, 20000), (TAXI, 10000, 0, 2000)])
     report = formatting.budget_report(
-        summary, tz="Europe/Moscow", base_currency="RUB", extra_balance=Decimal(0),
+        summary, RU, tz="Europe/Moscow", base_currency="RUB", extra_balance=Decimal(0),
         forecast_factor=Decimal(31) / 10,
     )  # fmt: skip
     lines = report.splitlines()
@@ -156,6 +159,7 @@ def test_budget_report_with_forecast():
 
 def test_pace_alert_text():
     text = formatting.alert(
+        RU,
         category=FOOD, threshold=0, budget=Decimal(42000), spent=Decimal(16000), pct=38,
         suggestion=Decimal(7000), extra_balance=Decimal(46000), base_currency="RUB",
         forecast=Decimal("48123"),

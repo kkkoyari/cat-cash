@@ -9,7 +9,7 @@ from aiogram.methods import SendMessage
 from aiogram.types import User
 from sqlalchemy import select, update
 
-from catcash.bot import formatting, texts
+from catcash.bot import formatting
 from catcash.bot.app import build_dispatcher
 from catcash.bot.callback_data import AllocationCb, SettingsCb
 from catcash.config import Settings
@@ -21,6 +21,7 @@ from catcash.db.models import (
     Category,
     Space,
 )
+from catcash.i18n import ru as texts
 from catcash.llm.schemas import ParsedMessage
 from catcash.repositories import budgets as budgets_repo
 from catcash.scheduler import jobs

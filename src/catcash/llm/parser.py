@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
+from catcash import i18n
 from catcash.llm import prompts
 from catcash.llm.client import Audio, LLMClient, LLMResponse
 from catcash.llm.schemas import (
@@ -22,13 +23,6 @@ CENT = Decimal("0.01")
 
 OutcomeKind = Literal["record", "allocation", "question", "unclear", "multiple"]
 
-NO_AMOUNT = "Не нашёл сумму — напишите, например, «такси 1200»"
-TOO_BIG = "Сумма больше 10 000 000 — проверьте, пожалуйста, и пришлите ещё раз."
-WHICH_CATEGORY = "В какую категорию добавить?"
-TOO_OLD = "Можно записывать траты не старше года"
-MULTIPLE = "Пришлите траты по одной в сообщении"
-UNCLEAR = "Не понял — напишите, например, «такси 1200»."
-
 
 @dataclass(frozen=True)
 class ParseContext:
@@ -41,6 +35,19 @@ class ParseContext:
     default_income_category: str | None = None  # «Прочие доходы»
     members: list[str] = field(default_factory=list)
     supported_currencies: frozenset[str] = frozenset()  # валюты последней загрузки курсов
+    language: str = "ru"  # язык спейса: ответы и переспросы (SPEC 16)
+
+    def prompt_args(self) -> dict[str, Any]:
+        return {
+            "today": self.today,
+            "tz": self.timezone,
+            "base_currency": self.base_currency,
+            "categories": self.categories,
+            "members": self.members,
+            "income_categories": self.income_categories,
+            "default_category": self.default_category,
+            "language": self.language,
+        }
 
 
 @dataclass(frozen=True)
@@ -62,12 +69,9 @@ def _match_category(name: str | None, categories: list[str]) -> str | None:
     return next((c for c in categories if c.lower() == lowered), None)
 
 
-def _fmt_date(value: date) -> str:
-    return value.strftime("%d.%m.%Y")
-
-
 def postprocess(parsed: ParsedMessage, ctx: ParseContext) -> Outcome:
     """Нормализация и правила SPEC 7.4 поверх ответа модели."""
+    t = i18n.get(ctx.language)
     parsed = parsed.model_copy(
         update={
             "amount": parsed.amount.quantize(CENT, ROUND_HALF_UP)
@@ -83,23 +87,23 @@ def postprocess(parsed: ParsedMessage, ctx: ParseContext) -> Outcome:
     )
 
     if parsed.multiple_records:
-        return Outcome("multiple", parsed, MULTIPLE)
+        return Outcome("multiple", parsed, t.MULTIPLE)
     if parsed.intent == "unclear":
-        return _unclear(parsed, (parsed.clarification or "").strip() or UNCLEAR)
+        return _unclear(parsed, (parsed.clarification or "").strip() or t.UNCLEAR)
     if parsed.intent == "question":
         return Outcome("question", parsed)
 
     if parsed.amount is None or parsed.amount <= 0:
-        return _unclear(parsed, NO_AMOUNT)
+        return _unclear(parsed, t.NO_AMOUNT)
     if parsed.amount > MAX_AMOUNT:
-        return _unclear(parsed, TOO_BIG)
+        return _unclear(parsed, t.TOO_BIG)
 
     if parsed.intent == "expense" and parsed.category is None:
         parsed = parsed.model_copy(update={"category": ctx.default_category})
     if parsed.intent == "income" and parsed.category is None:
         parsed = parsed.model_copy(update={"category": ctx.default_income_category})
     if parsed.intent == "allocate" and parsed.category is None:
-        return _unclear(parsed, WHICH_CATEGORY)
+        return _unclear(parsed, t.WHICH_CATEGORY)
 
     currency = parsed.currency
     if (
@@ -107,18 +111,16 @@ def postprocess(parsed: ParsedMessage, ctx: ParseContext) -> Outcome:
         and currency != ctx.base_currency
         and currency not in ctx.supported_currencies
     ):
-        return _unclear(parsed, f"Не знаю валюту {currency}")
+        return _unclear(parsed, t.unknown_currency(currency))
 
     if parsed.intent == "allocate":
         return Outcome("allocation", parsed.model_copy(update={"date": None}))
 
     if parsed.date is not None:
         if parsed.date > ctx.today:
-            return _unclear(
-                parsed, f"Дата {_fmt_date(parsed.date)} ещё не наступила — когда была трата?"
-            )
+            return _unclear(parsed, t.future_date(parsed.date))
         if ctx.today - parsed.date > MAX_AGE:
-            return _unclear(parsed, TOO_OLD)
+            return _unclear(parsed, t.TOO_OLD)
     return Outcome("record", parsed)
 
 
@@ -132,14 +134,7 @@ async def parse_message(
     """Разбор нового сообщения. LLMError — оба вызова не удались."""
     response = await client.generate_json(
         model=model,
-        system=prompts.system_instruction(
-            today=ctx.today,
-            tz=ctx.timezone,
-            base_currency=ctx.base_currency,
-            categories=ctx.categories,
-            members=ctx.members,
-            income_categories=ctx.income_categories,
-        ),
+        system=prompts.system_instruction(**ctx.prompt_args()),
         user_text=text,
         schema=response_schema(ctx.categories + ctx.income_categories, ctx.members),
         validate=_validate,
@@ -153,15 +148,7 @@ async def parse_correction(
     """Правка reply-ем на карточку: модель возвращает запись целиком с новыми значениями."""
     response = await client.generate_json(
         model=model,
-        system=prompts.correction_instruction(
-            today=ctx.today,
-            tz=ctx.timezone,
-            base_currency=ctx.base_currency,
-            categories=ctx.categories,
-            members=ctx.members,
-            income_categories=ctx.income_categories,
-            record=record,
-        ),
+        system=prompts.correction_instruction(**ctx.prompt_args(), record=record),
         user_text=text,
         schema=response_schema(ctx.categories + ctx.income_categories, ctx.members),
         validate=_validate,
@@ -182,14 +169,7 @@ async def split_message(
     """
     response = await client.generate_json(
         model=model,
-        system=prompts.split_instruction(
-            today=ctx.today,
-            tz=ctx.timezone,
-            base_currency=ctx.base_currency,
-            categories=ctx.categories,
-            members=ctx.members,
-            income_categories=ctx.income_categories,
-        ),
+        system=prompts.split_instruction(**ctx.prompt_args()),
         user_text=text,
         schema=split_schema(ctx.categories + ctx.income_categories, ctx.members),
         validate=_validate_split,
@@ -198,21 +178,15 @@ async def split_message(
         postprocess(record.as_parsed(), ctx)
         for record in response.value.records[:MAX_SPLIT_RECORDS]
     )
-    return Outcome("multiple", parsed, MULTIPLE if not parts else None, parts), response
+    reply = i18n.get(ctx.language).MULTIPLE if not parts else None
+    return Outcome("multiple", parsed, reply, parts), response
 
 
 async def parse_voice(
     client: LLMClient, model: str, ctx: ParseContext, audio: Audio
 ) -> tuple[Outcome, LLMResponse[ParsedMessage]]:
     """Голосовое: тот же разбор, аудио — во вложении, в ответе ещё и transcript."""
-    system = prompts.system_instruction(
-        today=ctx.today,
-        tz=ctx.timezone,
-        base_currency=ctx.base_currency,
-        categories=ctx.categories,
-        members=ctx.members,
-        income_categories=ctx.income_categories,
-    )
+    system = prompts.system_instruction(**ctx.prompt_args())
     response = await client.generate_json(
         model=model,
         system=prompts.VOICE_TASK + "\n\n" + system,

@@ -5,6 +5,7 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from catcash import i18n
 from catcash.db.models import Space, SpaceMember, User
 from catcash.repositories import spaces as spaces_repo
 from catcash.repositories import users as users_repo
@@ -39,6 +40,7 @@ async def upsert_user(session: AsyncSession, tg: TelegramUser, defaults: SpaceDe
         username=tg.username,
         language_code=tg.language_code,
         timezone=timeutil.guess_timezone(tg.language_code, defaults.timezone),
+        language=i18n.detect(tg.language_code),  # только для нового пользователя (SPEC 16)
     )
 
 
@@ -71,7 +73,7 @@ async def resolve(
         space, created = await spaces.attach_family_space(
             session,
             telegram_chat_id=chat_id,
-            title=chat_title or "Семья",
+            title=chat_title or i18n.get(user.language).FAMILY_SPACE_NAME,
             owner=user,
             defaults=defaults,
             now=now,

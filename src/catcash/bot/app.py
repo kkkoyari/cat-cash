@@ -4,11 +4,14 @@ from aiogram import Bot, Dispatcher
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from catcash.bot import menu
 from catcash.bot.handlers import (
     callbacks,
     commands,
     edits,
+    lang,
     membership,
+    menu_buttons,
     messages,
     start,
     topics,
@@ -37,14 +40,17 @@ def build_dispatcher(
         observer.outer_middleware(context)
     # Порядок важен: membership ловит служебные сообщения миграции; topics — выбор топика
     # (ссылку на топик messages принял бы за запись); start — онбординг и ввод
-    # через pending_inputs (как и settings); edits — reply на карточку раньше, чем messages примет
-    # его за запись.
+    # через pending_inputs (как и settings); menu_buttons — подписи нижнего меню, пока их не
+    # принял за запись messages; edits — reply на карточку раньше, чем messages примет его
+    # за запись.
     dp.include_routers(
         membership.create_router(),
         topics.create_router(),
         start.create_router(),
+        lang.create_router(),
         commands.create_router(),
         settings_handlers.create_router(),
+        menu_buttons.create_router(),
         edits.create_router(),
         callbacks.create_router(),
         messages.create_router(),
@@ -83,6 +89,7 @@ async def run(settings: Settings) -> None:
         OpenErApiProvider(settings.fx_api_url),
     )
     attach_scheduler(dp, scheduler)
+    dp.startup.register(menu.setup_commands)  # меню «/» на двух языках (SPEC 16)
     log.info("starting polling")
     try:
         await dp.start_polling(bot, allowed_updates=ALLOWED_UPDATES)

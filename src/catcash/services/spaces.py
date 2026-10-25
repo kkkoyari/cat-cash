@@ -1,11 +1,13 @@
 """Жизненный цикл и настройки спейсов (SPEC 8.2, 8.10)."""
 
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from catcash import i18n
 from catcash.db.models import Category, Space, User
 from catcash.repositories import budgets as budgets_repo
 from catcash.repositories import categories as categories_repo
@@ -14,28 +16,28 @@ from catcash.repositories import transactions as transactions_repo
 from catcash.repositories import users as users_repo
 from catcash.services import budgets, timeutil, topics
 
-PERSONAL_SPACE_NAME = "Личный"
+log = logging.getLogger(__name__)
 
-# (emoji, название, is_default) — стартовый справочник, SPEC 6
+# (ключ, emoji, is_default) — стартовый справочник (SPEC 6, 14.1); названия на языках — в i18n
+# (CATEGORY_NAMES), по ключу они переводятся при смене языка спейса (SPEC 16).
 DEFAULT_CATEGORIES: list[tuple[str, str, bool]] = [
-    ("🛒", "Продукты", False),
-    ("🍽", "Кафе и рестораны", False),
-    ("🏠", "Дом", False),
-    ("🚕", "Транспорт", False),
-    ("💊", "Здоровье", False),
-    ("🎉", "Развлечения", False),
-    ("📺", "Подписки", False),
-    ("🎁", "Подарки", False),
-    ("📦", "Другое", True),
+    ("groceries", "🛒", False),
+    ("cafes", "🍽", False),
+    ("home", "🏠", False),
+    ("transport", "🚕", False),
+    ("health", "💊", False),
+    ("entertainment", "🎉", False),
+    ("subscriptions", "📺", False),
+    ("gifts", "🎁", False),
+    ("other", "📦", True),
 ]
-
-# Стартовые доходные категории (SPEC 14.1); порядок — после расходных.
+# доходные — после расходных
 DEFAULT_INCOME_CATEGORIES: list[tuple[str, str, bool]] = [
-    ("💼", "Зарплата", False),
-    ("💻", "Подработка", False),
-    ("↩", "Возвраты", False),
-    ("🏦", "Проценты и кэшбэк", False),
-    ("💰", "Прочие доходы", True),
+    ("salary", "💼", False),
+    ("side_jobs", "💻", False),
+    ("refunds", "↩", False),
+    ("interest", "🏦", False),
+    ("other_income", "💰", True),
 ]
 INCOME_ORDER_START = 100
 
@@ -48,10 +50,26 @@ class SpaceDefaults:
     timezone: str
 
 
+def _starter(
+    items: list[tuple[str, str, bool]], language: str
+) -> list[categories_repo.NewCategory]:
+    names = i18n.get(language).CATEGORY_NAMES
+    return [
+        categories_repo.NewCategory(emoji, names[key], is_default, key)
+        for key, emoji, is_default in items
+    ]
+
+
 async def _init_space(session: AsyncSession, space: Space, now: datetime) -> None:
-    await categories_repo.create_many(session, space.id, DEFAULT_CATEGORIES)
     await categories_repo.create_many(
-        session, space.id, DEFAULT_INCOME_CATEGORIES, kind="income", first_order=INCOME_ORDER_START
+        session, space.id, _starter(DEFAULT_CATEGORIES, space.language)
+    )
+    await categories_repo.create_many(
+        session,
+        space.id,
+        _starter(DEFAULT_INCOME_CATEGORIES, space.language),
+        kind="income",
+        first_order=INCOME_ORDER_START,
     )
     await budgets_repo.create_alert_rules(session, space.id, DEFAULT_ALERT_THRESHOLDS)
     await budgets.ensure_open_period(session, space, now)
@@ -69,9 +87,10 @@ async def ensure_personal_space(
     space = await spaces_repo.create_personal_space(
         session,
         owner_user_id=user.id,
-        name=PERSONAL_SPACE_NAME,
+        name=i18n.get(locked.language).PERSONAL_SPACE_NAME,
         base_currency=defaults.currency,
         timezone=user.timezone,
+        language=locked.language,
     )
     await users_repo.set_personal_space(session, user.id, space.id)
     await spaces_repo.upsert_member(session, space.id, user.id, "owner")
@@ -121,6 +140,7 @@ async def attach_family_space(
         name=title,
         base_currency=family.currency,
         timezone=family.timezone,
+        language=owner.language,  # как валюта и пояс — от добавившего (SPEC 16)
     )
     if space is None:  # параллельный апдейт успел создать спейс
         space = await spaces_repo.get_by_chat_id(session, telegram_chat_id)
@@ -200,13 +220,18 @@ CATEGORY_NAME_MAX = 40
 
 
 class SettingsInputError(ValueError):
-    """Пользовательская ошибка ввода в /settings; текст — для ответа."""
+    """Пользовательская ошибка ввода в /settings: код и значение, текст — i18n settings_error."""
+
+    def __init__(self, code: str, value: object = None) -> None:
+        super().__init__(code)
+        self.code = code
+        self.value = value
 
 
 async def set_space_timezone(session: AsyncSession, space: Space, user: User, tz: str) -> None:
     """Пояс спейса — со следующего периода (открытый не трогаем). Для личного — и пояс владельца."""
     if not timeutil.is_valid_timezone(tz):
-        raise SettingsInputError("Не знаю такого часового пояса")
+        raise SettingsInputError("timezone")
     await spaces_repo.update_space(session, space.id, timezone=tz)
     space.timezone = tz
     if space.type == "personal":
@@ -215,7 +240,7 @@ async def set_space_timezone(session: AsyncSession, space: Space, user: User, tz
 
 async def set_month_start_day(session: AsyncSession, space: Space, day: int) -> None:
     if not 1 <= day <= 28:
-        raise SettingsInputError("День начала месяца — от 1 до 28")
+        raise SettingsInputError("month_day")
     await spaces_repo.update_space(session, space.id, month_start_day=day)
     space.month_start_day = day
 
@@ -233,7 +258,7 @@ def split_category_name(text: str) -> tuple[str, str]:
     index = next((i for i, ch in enumerate(text) if ch.isalnum()), len(text))
     emoji, name = text[:index].strip(), text[index:].strip()
     if not name or len(name) > CATEGORY_NAME_MAX:
-        raise SettingsInputError(f"Название категории — от 1 до {CATEGORY_NAME_MAX} символов")
+        raise SettingsInputError("category_name", CATEGORY_NAME_MAX)
     return emoji, name
 
 
@@ -242,7 +267,7 @@ async def add_category(
 ) -> Category:
     emoji, name = split_category_name(text)
     if await categories_repo.name_taken(session, space.id, name):
-        raise SettingsInputError(f"Категория «{name}» уже есть")
+        raise SettingsInputError("category_exists", name)
     return await categories_repo.create(session, space.id, name, emoji, kind)
 
 
@@ -251,12 +276,13 @@ async def rename_category(
 ) -> Category:
     category = await categories_repo.get(session, space.id, category_id)
     if category is None or category.is_archived:
-        raise SettingsInputError("Категория не найдена")
+        raise SettingsInputError("category_missing")
     emoji, name = split_category_name(text)
     if await categories_repo.name_taken(session, space.id, name, except_id=category.id):
-        raise SettingsInputError(f"Категория «{name}» уже есть")
+        raise SettingsInputError("category_exists", name)
+    # переименованная стартовая категория — уже своя: при смене языка её не трогаем
     await categories_repo.update_fields(
-        session, space.id, category.id, name=name, emoji=emoji or category.emoji
+        session, space.id, category.id, name=name, emoji=emoji or category.emoji, default_key=None
     )
     await session.refresh(category)
     return category
@@ -266,27 +292,25 @@ async def archive_category(session: AsyncSession, space: Space, category_id: int
     """Архивная категория не попадает в enum LLM; «Другое» архивировать нельзя."""
     category = await categories_repo.get(session, space.id, category_id)
     if category is None or category.is_archived:
-        raise SettingsInputError("Категория не найдена")
+        raise SettingsInputError("category_missing")
     if category.is_default:
-        raise SettingsInputError(f"Категорию «{category.name}» архивировать нельзя")
+        raise SettingsInputError("category_default", category.name)
     await categories_repo.update_fields(session, space.id, category.id, is_archived=True)
     await session.refresh(category)
     return category
 
 
 def parse_thresholds(text: str) -> list[int]:
-    """«80, 100» → [80, 100]; «нет» — без алертов."""
-    if text.strip().lower() in ("нет", "выкл", "off", "0"):
+    """«80, 100» → [80, 100]; «нет» / «none» — без алертов."""
+    if text.strip().lower() in ("нет", "выкл", "off", "0", "none", "no"):
         return []
     parts = [p for p in re.split(r"[\s,;]+", text.strip().rstrip("%")) if p]
     try:
         values = sorted({int(p.rstrip("%")) for p in parts})
     except ValueError:
-        raise SettingsInputError(
-            "Пороги — целые проценты через запятую, например «80, 100»"
-        ) from None
+        raise SettingsInputError("thresholds_format") from None
     if not values or any(not 1 <= v <= 200 for v in values):
-        raise SettingsInputError("Пороги — от 1 до 200 %, например «80, 100»")
+        raise SettingsInputError("thresholds_range")
     return values
 
 
@@ -294,3 +318,53 @@ async def set_alert_thresholds(session: AsyncSession, space: Space, text: str) -
     values = parse_thresholds(text)
     await budgets_repo.replace_alert_rules(session, space.id, values)
     return values
+
+
+# --- язык (SPEC 16) ---
+
+
+@dataclass(frozen=True)
+class LanguageChange:
+    renamed: int  # стартовых категорий переведено
+    kept: list[str]  # не переведены: новое название занято другой категорией
+
+
+async def set_language(session: AsyncSession, space: Space, language: str) -> LanguageChange:
+    """Язык спейса и перевод его стартовых категорий по default_key.
+
+    Транзакции и бюджеты ссылаются на category_id и остаются на месте; свои категории
+    пользователя (без ключа) не трогаем. Если новое название занято, категория остаётся
+    со старым (названия уникальны без учёта регистра).
+    """
+    if language not in i18n.LANGUAGES:
+        raise ValueError(f"unknown language: {language}")
+    t = i18n.get(language)
+    await spaces_repo.update_space(session, space.id, language=language)
+    space.language = language
+    if space.type == "personal" and space.name in {x.PERSONAL_SPACE_NAME for x in i18n.all_texts()}:
+        await spaces_repo.update_space(session, space.id, name=t.PERSONAL_SPACE_NAME)
+        space.name = t.PERSONAL_SPACE_NAME
+    renamed, kept = 0, []
+    for category in await categories_repo.list_all(session, space.id):
+        name = t.CATEGORY_NAMES.get(category.default_key or "")
+        if name is None or name == category.name:
+            continue
+        if await categories_repo.name_taken(session, space.id, name, except_id=category.id):
+            kept.append(category.name)
+            continue
+        await categories_repo.update_fields(session, space.id, category.id, name=name)
+        renamed += 1
+    if kept:
+        log.warning("categories not translated", extra={"space_id": space.id, "count": len(kept)})
+    return LanguageChange(renamed, kept)
+
+
+async def set_user_language(
+    session: AsyncSession, user: User, space: Space | None, language: str
+) -> LanguageChange | None:
+    """Язык в личке: у пользователя и его личного спейса — всегда один."""
+    await users_repo.set_language(session, user.id, language)
+    user.language = language
+    if space is not None and space.type == "personal":
+        return await set_language(session, space, language)
+    return None

@@ -4,8 +4,9 @@ from aiogram import Bot, F, Router
 from aiogram.types import Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.bot import pipeline
+from catcash.bot import menu, pipeline
 from catcash.db.models import Space, User
+from catcash.i18n import Texts
 
 
 async def on_text(
@@ -15,6 +16,7 @@ async def on_text(
     space: Space | None,
     bot: Bot,
     deps: pipeline.Deps,
+    t: Texts,
 ) -> None:
     if space is None or message.text is None:
         return
@@ -29,6 +31,7 @@ async def on_text(
         text=message.text,
         sent_at=message.date,
     )
+    await menu.ensure_in_private(message, bot, session, user, t)
 
 
 async def on_voice(
@@ -38,6 +41,7 @@ async def on_voice(
     space: Space | None,
     bot: Bot,
     deps: pipeline.Deps,
+    t: Texts,
 ) -> None:
     if space is None or message.voice is None:
         return
@@ -53,6 +57,7 @@ async def on_voice(
         duration=message.voice.duration,
         sent_at=message.date,
     )
+    await menu.ensure_in_private(message, bot, session, user, t)
 
 
 def create_router() -> Router:

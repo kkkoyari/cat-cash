@@ -13,6 +13,7 @@ from aiogram import Bot
 from sqlalchemy import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from catcash import i18n
 from catcash.bot import formatting, pipeline, sending
 from catcash.repositories import inbound as inbound_repo
 from catcash.repositories import jobs as jobs_repo
@@ -79,7 +80,10 @@ async def period_roll(bot: Bot, sessionmaker: async_sessionmaker[AsyncSession]) 
                     continue
                 chat_id = await spaces.chat_id_of(session, space)
                 text = formatting.month_summary(
-                    result, tz=space.timezone, base_currency=space.base_currency
+                    result,
+                    i18n.get(space.language),
+                    tz=space.timezone,
+                    base_currency=space.base_currency,
                 )
                 await session.commit()
             log.info("period closed", extra={"space_id": space_id})
@@ -118,9 +122,14 @@ async def weekly_report(
                     monday - timedelta(days=7), monday - timedelta(days=1), space.timezone
                 )
                 rep = await reports.build_report(session, space, period)
+                t = i18n.get(space.language)
                 text = (
                     formatting.report(
-                        rep, base_currency=space.base_currency, today=monday, title="🗓 Неделя"
+                        rep,
+                        t,
+                        base_currency=space.base_currency,
+                        today=monday,
+                        title=t.WEEK_TITLE,
                     )
                     + "\n\n"
                     + await pipeline.budget_text(session, space)

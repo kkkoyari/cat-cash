@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from catcash import i18n
 from catcash.db.models import Category, Space, Transaction, User
 from catcash.llm.schemas import Query
 from catcash.repositories import categories as categories_repo
@@ -20,11 +21,24 @@ from catcash.services import timeutil
 
 LIST_LIMIT = 20
 
-MONTHS_NOMINATIVE = (
-    "январь", "февраль", "март", "апрель", "май", "июнь",
-    "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь",
-)  # fmt: skip
+# Периоды в /report и /export понимаются на обоих языках, независимо от языка спейса (SPEC 16).
 MONTH_STEMS = ("янв", "фев", "мар", "апр", "ма", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
+MONTH_STEMS_EN = (
+    "jan",
+    "feb",
+    "mar",
+    "apr",
+    "may",
+    "jun",
+    "jul",
+    "aug",
+    "sep",
+    "oct",
+    "nov",
+    "dec",
+)
+WEEK_WORDS = ("неделя", "неделю", "week", "last week")
+LAST_MONTH_WORDS = ("прошлый месяц", "прошлый", "last month")
 
 
 @dataclass(frozen=True)
@@ -63,33 +77,26 @@ def named_month(space: Space, month: int, year: int) -> Period:
 
 
 def parse_period(text: str, space: Space, today: date) -> Period | None:
-    """Период для /report и /export без LLM: пусто, «неделя», «прошлый месяц», «сентябрь»,
-    «2026-09». None — не понял.
+    """Период для /report и /export без LLM: пусто, «неделя» / «week», «прошлый месяц» /
+    «last month», «сентябрь» / «september», «2026-09». None — не понял.
     """
     arg = text.strip().lower()
     if not arg:
         return budget_month(space, today)
-    if arg in ("неделя", "неделю", "week"):
+    if arg in WEEK_WORDS:
         return days_period(today - timedelta(days=6), today, space.timezone)
-    if arg in ("прошлый месяц", "прошлый", "last month"):
+    if arg in LAST_MONTH_WORDS:
         current = budget_month(space, today)
         return budget_month(space, current.first_day - timedelta(days=1))
     if match := re.fullmatch(r"(\d{4})-(\d{1,2})", arg):
         year, month = int(match.group(1)), int(match.group(2))
         return named_month(space, month, year) if 1 <= month <= 12 else None
-    for number, stem in enumerate(MONTH_STEMS, start=1):
-        if arg.startswith(stem) and (stem != "ма" or arg.startswith(("май", "мая"))):
+    for number, (stem, stem_en) in enumerate(zip(MONTH_STEMS, MONTH_STEMS_EN, strict=True), 1):
+        russian = arg.startswith(stem) and (stem != "ма" or arg.startswith(("май", "мая")))
+        if russian or arg.startswith(stem_en):
             year = today.year if number <= today.month else today.year - 1
             return named_month(space, number, year)
     return None
-
-
-def plural_records(n: int) -> str:
-    if n % 10 == 1 and n % 100 != 11:
-        return f"{n} запись"
-    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
-        return f"{n} записи"
-    return f"{n} записей"
 
 
 # --- вопросы свободным текстом ---
@@ -224,22 +231,24 @@ CSV_COLUMNS = (
     "date_local", "type", "category", "amount", "currency",
     "base_amount", "base_currency", "note", "author", "raw_text",
 )  # fmt: skip
-TYPE_LABELS = {"EXPENSE": "расход", "INCOME": "доход"}
-
-
-def _decimal(value: Decimal) -> str:
-    return f"{value:.2f}".replace(".", ",")  # Excel с русской локалью
 
 
 async def export_csv(session: AsyncSession, space: Space, period: Period) -> bytes:
-    """CSV для Excel: «;», UTF-8 с BOM, десятичная запятая (SPEC 8.9)."""
+    """CSV для Excel, UTF-8 с BOM (SPEC 8.9): по-русски — «;» и десятичная запятая,
+    по-английски — «,» и точка (SPEC 16).
+    """
+    t = i18n.get(space.language)
+
+    def number(value: Decimal) -> str:
+        return f"{value:.2f}".replace(".", t.DECIMAL_SEP)
+
     rows = await transactions_repo.for_export(
         session, space.id, Filters(start=period.start, end=period.end)
     )
     categories = {c.id: c for c in await categories_repo.list_all(session, space.id)}
     users: dict[int, User | None] = {}
     buffer = io.StringIO()
-    writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
+    writer = csv.writer(buffer, delimiter=t.CSV_DELIMITER, lineterminator="\r\n")
     writer.writerow(CSV_COLUMNS)
     for tx in rows:
         if tx.user_id not in users:
@@ -249,11 +258,11 @@ async def export_csv(session: AsyncSession, space: Space, period: Period) -> byt
         writer.writerow(
             (
                 timeutil.local_date(tx.spent_at, space.timezone).isoformat(),
-                TYPE_LABELS[tx.type],
+                t.TYPE_LABELS[tx.type],
                 category.name if category else "",
-                _decimal(tx.original_amount),
+                number(tx.original_amount),
                 tx.original_currency.strip(),
-                _decimal(tx.base_amount),
+                number(tx.base_amount),
                 space.base_currency,
                 tx.note or "",
                 author.first_name if author else "",

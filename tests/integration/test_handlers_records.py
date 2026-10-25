@@ -8,13 +8,13 @@ from aiogram.methods import AnswerCallbackQuery, DeleteMessage, EditMessageReply
 from aiogram.types import Chat, User, Voice
 from sqlalchemy import func, select
 
-from catcash.bot import texts
 from catcash.bot.app import build_dispatcher
 from catcash.bot.callback_data import TxCb
 from catcash.bot.pipeline import Deps
 from catcash.config import Settings
 from catcash.db.models import BudgetPeriod, Category, InboundMessage, Space, Transaction
-from catcash.llm import parser
+from catcash.i18n import ru as texts
+from catcash.repositories import users as users_repo
 from catcash.scheduler import jobs
 from catcash.services import context, spaces, timeutil
 from catcash.services.spaces import SpaceDefaults
@@ -52,6 +52,8 @@ class Env:
                 s, context.TelegramUser(tg_user.id, tg_user.first_name, None, "ru"), DEFAULTS
             )
             space, _ = await spaces.ensure_personal_space(s, user, DEFAULTS, datetime.now(UTC))
+            # нижнее меню уже показано: подсказку с ним проверяет test_handlers_i18n
+            await users_repo.set_menu_language(s, user.id, "ru")
             await s.commit()
             return space
 
@@ -120,7 +122,7 @@ async def test_income_card_shows_extra_balance(env):
         ("кофе", dict(intent="unclear", clarification="Сколько стоил кофе?"),
          "Сколько стоил кофе?", "unclear"),
         ("хлеб 80, молоко 120", dict(intent="expense", amount=80, multiple_records=True),
-         parser.MULTIPLE, "multiple"),  # делитель не вернул ни одной записи
+         texts.MULTIPLE, "multiple"),  # делитель не вернул ни одной записи
         ("50 лари хинкали", dict(intent="expense", amount=50, currency="GEL"),
          None, "unclear"),
         ("сколько я потратил?", dict(intent="question", query={"metric": "sum"}),
@@ -364,7 +366,7 @@ async def test_splitter_saves_each_record_with_card(env):
         ("INCOME", Decimal("500.00")),
     ]  # fmt: skip
     assert len({t.bot_message_id for t in txs}) == 3
-    assert env.sent[-1] == f"Не записала:\n• кофе: {parser.NO_AMOUNT}"
+    assert env.sent[-1] == f"Не записала:\n• кофе: {texts.NO_AMOUNT}"
     [inbound] = await env.inbound()
     assert (inbound.status, inbound.result_kind) == ("parsed", "multiple")
 

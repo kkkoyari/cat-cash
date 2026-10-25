@@ -8,7 +8,13 @@ from catcash.db.models import Space, SpaceMember, User
 
 
 async def create_personal_space(
-    session: AsyncSession, *, owner_user_id: int, name: str, base_currency: str, timezone: str
+    session: AsyncSession,
+    *,
+    owner_user_id: int,
+    name: str,
+    base_currency: str,
+    timezone: str,
+    language: str,
 ) -> Space:
     space = Space(
         type="personal",
@@ -16,6 +22,7 @@ async def create_personal_space(
         owner_user_id=owner_user_id,
         base_currency=base_currency,
         timezone=timezone,
+        language=language,
     )
     session.add(space)
     await session.flush()
@@ -30,6 +37,7 @@ async def insert_family_space(
     name: str,
     base_currency: str,
     timezone: str,
+    language: str,
 ) -> Space | None:
     """Вставляет семейный спейс; None, если спейс для этого чата уже есть."""
     stmt = (
@@ -41,6 +49,7 @@ async def insert_family_space(
             owner_user_id=owner_user_id,
             base_currency=base_currency,
             timezone=timezone,
+            language=language,
         )
         .on_conflict_do_nothing(index_elements=[Space.telegram_chat_id])
         .returning(Space)

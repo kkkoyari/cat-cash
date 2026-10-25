@@ -1,29 +1,39 @@
+from typing import NamedTuple
+
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from catcash.db.models import Category
 
 
+class NewCategory(NamedTuple):
+    emoji: str
+    name: str
+    is_default: bool
+    default_key: str | None = None  # у стартовых категорий (SPEC 16)
+
+
 async def create_many(
     session: AsyncSession,
     space_id: int,
-    items: list[tuple[str, str, bool]],
+    items: list[NewCategory],
     kind: str = "expense",
     first_order: int = 0,
 ) -> None:
-    """items: (emoji, name, is_default) в порядке сортировки."""
+    """items — в порядке сортировки."""
     if not items:
         return
     rows = [
         {
             "space_id": space_id,
-            "emoji": emoji,
-            "name": name,
-            "is_default": is_default,
+            "emoji": item.emoji,
+            "name": item.name,
+            "is_default": item.is_default,
+            "default_key": item.default_key,
             "kind": kind,
             "sort_order": first_order + index,
         }
-        for index, (emoji, name, is_default) in enumerate(items)
+        for index, item in enumerate(items)
     ]
     await session.execute(insert(Category), rows)
 

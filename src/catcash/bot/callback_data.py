@@ -40,3 +40,10 @@ class TopicCb(CallbackData, prefix="tp"):
     """Кнопка «Вести учёт в этом топике» (SPEC 14.2): топик берётся из сообщения с кнопкой."""
 
     action: str = "here"
+
+
+class LangCb(CallbackData, prefix="lg"):
+    """Выбор языка (SPEC 16); onboarding — кнопка в первом сообщении онбординга."""
+
+    code: str
+    onboarding: bool = False

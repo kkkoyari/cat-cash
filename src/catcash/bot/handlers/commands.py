@@ -1,14 +1,15 @@
 from datetime import UTC, date, datetime
 
-from aiogram import Router
+from aiogram import Bot, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.bot import formatting, keyboards, pipeline, texts
+from catcash.bot import formatting, keyboards, menu, pipeline
 from catcash.bot.callback_data import FamilyCb
 from catcash.bot.filters import CURRENCY_RE
 from catcash.db.models import BudgetAllocation, Space, Transaction, User
+from catcash.i18n import Texts
 from catcash.repositories import budgets as budgets_repo
 from catcash.repositories import spaces as spaces_repo
 from catcash.repositories import transactions as transactions_repo
@@ -17,8 +18,8 @@ from catcash.services import currency, reports, timeutil
 LAST_LIMIT = 10
 
 
-async def cmd_help(message: Message) -> None:
-    await message.answer(texts.HELP)
+async def cmd_help(message: Message, t: Texts) -> None:
+    await message.answer(t.HELP, reply_markup=keyboards.chat_menu(message.chat.type, t))
 
 
 async def cmd_currency(
@@ -27,69 +28,87 @@ async def cmd_currency(
     session: AsyncSession,
     user: User,
     space: Space | None,
+    t: Texts,
 ) -> None:
     """/currency CODE · /currency off — валюта ввода участника в этом спейсе (SPEC 8.9)."""
     if space is None:
-        await message.answer(texts.NEED_START)
+        await message.answer(t.NEED_START)
         return
     arg = (command.args or "").strip()
     if not arg:
         member = await spaces_repo.get_active_member(session, space.id, user.id)
         current = member.input_currency.strip() if member and member.input_currency else None
-        await message.answer(texts.input_currency_status(current, space.base_currency))
+        await message.answer(t.input_currency_status(current, space.base_currency))
         return
     if arg.lower() in ("off", "выкл"):
         await spaces_repo.set_input_currency(session, space.id, user.id, None)
-        await message.answer(texts.input_currency_off(space.base_currency))
+        await message.answer(t.input_currency_off(space.base_currency))
         return
     if not CURRENCY_RE.match(arg):
-        await message.answer(texts.CURRENCY_USAGE)
+        await message.answer(t.CURRENCY_USAGE)
         return
     code = arg.upper()
     if code == space.base_currency:
         await spaces_repo.set_input_currency(session, space.id, user.id, None)
-        await message.answer(texts.input_currency_off(space.base_currency))
+        await message.answer(t.input_currency_off(space.base_currency))
         return
     if code not in await currency.supported_currencies(session):
-        await message.answer(texts.unknown_currency(code))
+        await message.answer(t.unknown_currency(code))
         return
     await spaces_repo.set_input_currency(session, space.id, user.id, code)
-    await message.answer(texts.input_currency_set(code))
+    await message.answer(t.input_currency_set(code))
 
 
-async def cmd_budget(message: Message, session: AsyncSession, space: Space | None) -> None:
+async def cmd_budget(
+    message: Message, session: AsyncSession, user: User, space: Space | None, bot: Bot, t: Texts
+) -> None:
     """Бюджет текущего периода (SPEC 8.9)."""
     if space is None:
-        await message.answer(texts.NEED_START)
+        await message.answer(t.NEED_START)
         return
-    await message.answer(await pipeline.budget_text(session, space))
+    await message.answer(await pipeline.budget_text(session, space, t))
+    await menu.ensure_in_private(message, bot, session, user, t)
 
 
 def _today(space: Space) -> date:
     return timeutil.local_date(datetime.now(UTC), space.timezone)
 
 
-async def cmd_report(
-    message: Message, command: CommandObject, session: AsyncSession, space: Space | None
+async def show_report(
+    message: Message, session: AsyncSession, space: Space | None, t: Texts, args: str = ""
 ) -> None:
     """Доходы, расходы по категориям, участники (семья), итог периода (SPEC 8.9)."""
     if space is None:
-        await message.answer(texts.NEED_START)
+        await message.answer(t.NEED_START)
         return
-    period = reports.parse_period(command.args or "", space, _today(space))
+    period = reports.parse_period(args, space, _today(space))
     if period is None:
-        await message.answer(texts.PERIOD_HELP)
+        await message.answer(t.PERIOD_HELP)
         return
     rep = await reports.build_report(session, space, period)
     await message.answer(
-        formatting.report(rep, base_currency=space.base_currency, today=_today(space))
+        formatting.report(rep, t, base_currency=space.base_currency, today=_today(space))
     )
 
 
-async def cmd_last(message: Message, session: AsyncSession, space: Space | None) -> None:
+async def cmd_report(
+    message: Message,
+    command: CommandObject,
+    session: AsyncSession,
+    user: User,
+    space: Space | None,
+    bot: Bot,
+    t: Texts,
+) -> None:
+    await show_report(message, session, space, t, command.args or "")
+    if space is not None:
+        await menu.ensure_in_private(message, bot, session, user, t)
+
+
+async def cmd_last(message: Message, session: AsyncSession, space: Space | None, t: Texts) -> None:
     """Последние 10 записей — каждая своей карточкой с кнопками (SPEC 8.9)."""
     if space is None:
-        await message.answer(texts.NEED_START)
+        await message.answer(t.NEED_START)
         return
     txs = await transactions_repo.latest(session, space.id, LAST_LIMIT)
     allocations = await budgets_repo.latest_allocations(session, space.id, LAST_LIMIT)
@@ -97,46 +116,47 @@ async def cmd_last(message: Message, session: AsyncSession, space: Space | None)
         [*txs, *allocations], key=lambda r: (r.created_at, r.id), reverse=True
     )[:LAST_LIMIT]
     if not items:
-        await message.answer(texts.NO_RECORDS)
+        await message.answer(t.NO_RECORDS)
         return
     for record in reversed(items):  # новые — внизу, как в чате
         if isinstance(record, BudgetAllocation):
             text = await pipeline.render_allocation_card(session, space, record)
-            markup = keyboards.allocation_card(record.id)
+            markup = keyboards.allocation_card(record.id, t)
         else:
             text = await pipeline.render_card(session, space, record)
-            markup = keyboards.transaction_card(record.id)
+            markup = keyboards.transaction_card(record.id, t)
         await message.answer(text, reply_markup=markup)
 
 
-async def _send_family(message: Message, session: AsyncSession, family: Space) -> None:
+async def _send_family(message: Message, session: AsyncSession, family: Space, t: Texts) -> None:
+    """Семейный бюджет в личке — на языке пользователя; категории — как названы в семье."""
     today = _today(family)
     period = reports.budget_month(family, today)
     rep = await reports.build_report(session, family, period)
     await message.answer(
         f"👨‍👩‍👧 {family.name}\n\n"
-        + await pipeline.budget_text(session, family)
+        + await pipeline.budget_text(session, family, t)
         + "\n\n"
-        + formatting.report(rep, base_currency=family.base_currency, today=today)
+        + formatting.report(rep, t, base_currency=family.base_currency, today=today)
     )
 
 
-async def cmd_family(message: Message, session: AsyncSession, user: User) -> None:
+async def cmd_family(message: Message, session: AsyncSession, user: User, t: Texts) -> None:
     """Только личка: семейный бюджет, только чтение (SPEC 8.9, 8.11)."""
     if message.chat.type != "private":
-        await message.answer(texts.PRIVATE_ONLY)
+        await message.answer(t.PRIVATE_ONLY)
         return
     families = await spaces_repo.list_families_of(session, user.id)
     if not families:
-        await message.answer(texts.NO_FAMILIES)
+        await message.answer(t.NO_FAMILIES)
     elif len(families) == 1:
-        await _send_family(message, session, families[0])
+        await _send_family(message, session, families[0], t)
     else:
-        await message.answer(texts.CHOOSE_FAMILY, reply_markup=keyboards.families(families))
+        await message.answer(t.CHOOSE_FAMILY, reply_markup=keyboards.families(families))
 
 
 async def on_family(
-    query: CallbackQuery, callback_data: FamilyCb, session: AsyncSession, user: User
+    query: CallbackQuery, callback_data: FamilyCb, session: AsyncSession, user: User, t: Texts
 ) -> None:
     await query.answer()
     family = next(
@@ -149,19 +169,23 @@ async def on_family(
     )
     if family is None or not isinstance(query.message, Message):
         return
-    await _send_family(query.message, session, family)
+    await _send_family(query.message, session, family, t)
 
 
 async def cmd_export(
-    message: Message, command: CommandObject, session: AsyncSession, space: Space | None
+    message: Message,
+    command: CommandObject,
+    session: AsyncSession,
+    space: Space | None,
+    t: Texts,
 ) -> None:
     """CSV за период (SPEC 8.9)."""
     if space is None:
-        await message.answer(texts.NEED_START)
+        await message.answer(t.NEED_START)
         return
     period = reports.parse_period(command.args or "", space, _today(space))
     if period is None:
-        await message.answer(texts.PERIOD_HELP.replace("/report", "/export"))
+        await message.answer(t.PERIOD_HELP.replace("/report", "/export"))
         return
     data = await reports.export_csv(session, space, period)
     name = f"catcash-{period.first_day:%Y%m%d}-{period.last_day:%Y%m%d}.csv"

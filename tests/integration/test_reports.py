@@ -14,11 +14,12 @@ from aiogram.methods import SendDocument, SendMessage
 from aiogram.types import Chat, User
 from sqlalchemy import select
 
-from catcash.bot import formatting, texts
+from catcash.bot import formatting
 from catcash.bot.app import build_dispatcher
 from catcash.bot.callback_data import SettingsCb
 from catcash.config import Settings
 from catcash.db.models import AlertRule, BudgetPeriod, Category, Space
+from catcash.i18n import ru as texts
 from catcash.llm.schemas import ParsedMessage
 from catcash.repositories import budgets as budgets_repo
 from catcash.scheduler import jobs

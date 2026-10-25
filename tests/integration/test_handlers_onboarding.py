@@ -4,12 +4,12 @@ import pytest
 from aiogram.types import Chat, Location, User
 from sqlalchemy import func, select
 
-from catcash.bot import texts
 from catcash.bot.app import build_dispatcher
 from catcash.bot.callback_data import OnboardingCb
 from catcash.config import Settings
 from catcash.db.models import PendingInput, Space
 from catcash.db.models import User as DbUser
+from catcash.i18n import ru as texts
 from tests.fakes import FakeLLM, UpdateFactory, make_bot
 
 HUMAN = User(id=111, is_bot=False, first_name="Герман", language_code="ru")

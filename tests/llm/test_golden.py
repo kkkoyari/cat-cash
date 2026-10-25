@@ -9,6 +9,8 @@ from decimal import Decimal
 import pytest
 
 from catcash.config import Settings
+from catcash.i18n.en import CATEGORY_NAMES as EN_NAMES
+from catcash.i18n.ru import CATEGORY_NAMES as RU_NAMES
 from catcash.llm import parser
 from catcash.llm.client import Audio, GeminiClient
 from catcash.services.spaces import DEFAULT_CATEGORIES, DEFAULT_INCOME_CATEGORIES
@@ -19,11 +21,24 @@ CTX = parser.ParseContext(
     today=date(2026, 10, 21),  # среда
     timezone="Europe/Moscow",
     base_currency="RUB",
-    categories=[name for _, name, _ in DEFAULT_CATEGORIES],
+    categories=[RU_NAMES[key] for key, _, _ in DEFAULT_CATEGORIES],
     default_category="Другое",
-    income_categories=[name for _, name, _ in DEFAULT_INCOME_CATEGORIES],
+    income_categories=[RU_NAMES[key] for key, _, _ in DEFAULT_INCOME_CATEGORIES],
     default_income_category="Прочие доходы",
     members=["Герман"],
+)
+
+# Английский спейс (SPEC 16): категории по-английски, переспрос — по-английски.
+CTX_EN = parser.ParseContext(
+    today=date(2026, 10, 21),
+    timezone="Europe/London",
+    base_currency="USD",
+    categories=[EN_NAMES[key] for key, _, _ in DEFAULT_CATEGORIES],
+    default_category="Other",
+    income_categories=[EN_NAMES[key] for key, _, _ in DEFAULT_INCOME_CATEGORIES],
+    default_income_category="Other income",
+    members=["Alex"],
+    language="en",
 )
 
 # текст → (intent, amount, currency, category, date)
@@ -41,6 +56,14 @@ GOLDEN = [
     # валюты не из примеров промпта (журнал решений, этап 4)
     ("100 тугриков", ("expense", 100, "MNT", "Другое", None)),
     ("20 бел рублей подписка", ("expense", 20, "BYN", "Подписки", None)),
+]
+
+
+GOLDEN_EN = [
+    ("taxi 12", ("expense", 12, None, "Transport", None)),
+    ("groceries 34 yesterday", ("expense", 34, None, "Groceries", date(2026, 10, 20))),
+    ("+5000 salary", ("income", 5000, None, "Salary", None)),
+    ("такси 1200", ("expense", 1200, None, "Transport", None)),  # ввод на другом языке
 ]
 
 
@@ -68,8 +91,8 @@ def client(settings: Settings) -> GeminiClient:
     )
 
 
-async def _parse(client, settings, text):
-    _, response = await parser.parse_message(client, settings.gemini_model, CTX, text)
+async def _parse(client, settings, text, ctx=CTX):
+    _, response = await parser.parse_message(client, settings.gemini_model, ctx, text)
     return response.value
 
 
@@ -83,6 +106,21 @@ async def test_record(client, settings, text, expected):
     outcome = parser.postprocess(p, CTX)  # категория дохода по умолчанию — из пост-обработки
     assert outcome.parsed.category == category
     assert p.date == day
+
+
+@pytest.mark.parametrize(("text", "expected"), GOLDEN_EN, ids=[g[0] for g in GOLDEN_EN])
+async def test_record_english(client, settings, text, expected):
+    p = await _parse(client, settings, text, CTX_EN)
+    intent, amount, currency, category, day = expected
+    assert (p.intent, p.amount, p.currency or None, p.date) == (intent, amount, currency, day)
+    assert parser.postprocess(p, CTX_EN).parsed.category == category
+
+
+async def test_english_clarification(client, settings):
+    """Переспрос — на языке спейса, даже если вопрос задан по-русски."""
+    p = await _parse(client, settings, "кофе", CTX_EN)
+    assert p.intent == "unclear"
+    assert p.clarification and not any("а" <= ch <= "я" for ch in p.clarification.lower())
 
 
 async def test_question(client, settings):
