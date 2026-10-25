@@ -1,5 +1,6 @@
 """ORM-модели. Целевая схема — SPEC.md, раздел 6."""
 
+import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -19,6 +20,7 @@ from sqlalchemy import (
     SmallInteger,
     Text,
     UniqueConstraint,
+    Uuid,
     func,
 )
 from sqlalchemy import (
@@ -418,3 +420,26 @@ class PendingInput(Base):
         JSONB, nullable=False, server_default=sql_text("'{}'::jsonb")
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class LlmCall(Base):
+    """Телеметрия LLM-роутера (specs/llm-fallback.md, 7.2): без текста, сумм и ответа модели."""
+
+    __tablename__ = "llm_calls"
+    __table_args__ = (Index("ix_llm_calls_created_at", "created_at"),)
+
+    id: Mapped[int] = _id()
+    created_at: Mapped[datetime] = _now()
+    call_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    tier: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    attempt: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    repair: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sql_text("false"))
+    outcome: Mapped[str] = mapped_column(Text, nullable=False)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer)
+    error_code: Mapped[str | None] = mapped_column(Text)
+    agreement: Mapped[dict[str, Any] | None] = mapped_column(JSONB)

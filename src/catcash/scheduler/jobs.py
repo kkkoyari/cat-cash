@@ -18,7 +18,7 @@ from catcash.bot import formatting, pipeline, sending
 from catcash.repositories import inbound as inbound_repo
 from catcash.repositories import jobs as jobs_repo
 from catcash.repositories import spaces as spaces_repo
-from catcash.services import budgets, currency, reports, spaces
+from catcash.services import budgets, currency, llm_telemetry, reports, spaces
 
 log = logging.getLogger(__name__)
 
@@ -185,3 +185,12 @@ async def backup(
     await asyncio.to_thread(_remove_old_backups, folder, today - timedelta(days=keep_days))
     log.info("backup done", extra={"file": target.name, "bytes": target.stat().st_size})
     return target
+
+
+async def llm_calls_cleanup(
+    sessionmaker: async_sessionmaker[AsyncSession], keep_days: int, now: datetime | None = None
+) -> int:
+    """Удаляет телеметрию LLM-роутера старше LLM_TELEMETRY_KEEP_DAYS; повтор безвреден."""
+    deleted = await llm_telemetry.cleanup(sessionmaker, keep_days, now or datetime.now(UTC))
+    log.info("llm_calls cleanup done", extra={"deleted": deleted})
+    return deleted

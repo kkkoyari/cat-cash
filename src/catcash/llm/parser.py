@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from catcash import i18n
 from catcash.llm import prompts
-from catcash.llm.client import Audio, LLMClient, LLMResponse
+from catcash.llm.client import Audio, LLMClient, LLMResponse, Purpose
 from catcash.llm.schemas import (
     MAX_SPLIT_RECORDS,
     ParsedMessage,
@@ -129,11 +129,14 @@ def _validate(data: dict[str, Any]) -> ParsedMessage:
 
 
 async def parse_message(
-    client: LLMClient, model: str, ctx: ParseContext, text: str
+    client: LLMClient, ctx: ParseContext, text: str, purpose: Purpose = "parse"
 ) -> tuple[Outcome, LLMResponse[ParsedMessage]]:
-    """Разбор нового сообщения. LLMError — оба вызова не удались."""
+    """Разбор нового сообщения. LLMError — все звенья роутера не справились.
+
+    purpose="questions" — повтор вопроса с невалидным query цепочкой для вопросов (SPEC 8.3).
+    """
     response = await client.generate_json(
-        model=model,
+        purpose=purpose,
         system=prompts.system_instruction(**ctx.prompt_args()),
         user_text=text,
         schema=response_schema(ctx.categories + ctx.income_categories, ctx.members),
@@ -143,11 +146,11 @@ async def parse_message(
 
 
 async def parse_correction(
-    client: LLMClient, model: str, ctx: ParseContext, record: dict[str, Any], text: str
+    client: LLMClient, ctx: ParseContext, record: dict[str, Any], text: str
 ) -> tuple[Outcome, LLMResponse[ParsedMessage]]:
     """Правка reply-ем на карточку: модель возвращает запись целиком с новыми значениями."""
     response = await client.generate_json(
-        model=model,
+        purpose="correction",
         system=prompts.correction_instruction(**ctx.prompt_args(), record=record),
         user_text=text,
         schema=response_schema(ctx.categories + ctx.income_categories, ctx.members),
@@ -161,14 +164,14 @@ def _validate_split(data: dict[str, Any]) -> SplitMessage:
 
 
 async def split_message(
-    client: LLMClient, model: str, ctx: ParseContext, text: str, parsed: ParsedMessage
+    client: LLMClient, ctx: ParseContext, text: str, parsed: ParsedMessage
 ) -> tuple[Outcome, LLMResponse[SplitMessage]]:
     """Агент-делитель: несколько записей в одном сообщении (SPEC 14.1).
 
     Каждая запись проходит пост-обработку 7.4 отдельно; итог — Outcome("multiple", parts=...).
     """
     response = await client.generate_json(
-        model=model,
+        purpose="split",
         system=prompts.split_instruction(**ctx.prompt_args()),
         user_text=text,
         schema=split_schema(ctx.categories + ctx.income_categories, ctx.members),
@@ -183,12 +186,12 @@ async def split_message(
 
 
 async def parse_voice(
-    client: LLMClient, model: str, ctx: ParseContext, audio: Audio
+    client: LLMClient, ctx: ParseContext, audio: Audio
 ) -> tuple[Outcome, LLMResponse[ParsedMessage]]:
     """Голосовое: тот же разбор, аудио — во вложении, в ответе ещё и transcript."""
     system = prompts.system_instruction(**ctx.prompt_args())
     response = await client.generate_json(
-        model=model,
+        purpose="parse",
         system=prompts.VOICE_TASK + "\n\n" + system,
         user_text=prompts.VOICE_USER_TEXT,
         schema=response_schema(

@@ -36,6 +36,24 @@ class Settings(DatabaseSettings):
     llm_timeout_seconds: float = 15
     llm_max_concurrency: int = 4
     llm_retry_max_attempts: int = 12
+    # LLM-роутер (specs/llm-fallback.md): цепочки «provider:model» через запятую.
+    # Пустой LLM_CHAIN_FAST — gemini:{GEMINI_MODEL},gemini:{GEMINI_MODEL_FALLBACK}.
+    llm_chain_fast: str = ""
+    llm_chain_smart: str = ""
+    llm_chain_questions: str = ""
+    llm_transcribe: str = ""
+    groq_api_key: SecretStr = SecretStr("")
+    cerebras_api_key: SecretStr = SecretStr("")
+    mistral_api_key: SecretStr = SecretStr("")
+    openrouter_api_key: SecretStr = SecretStr("")
+    deepseek_api_key: SecretStr = SecretStr("")
+    llm_max_attempts: int = 4
+    llm_call_budget_seconds: float = 30
+    llm_cooldown_rate_limit_seconds: float = 600
+    llm_cooldown_server_seconds: float = 300
+    llm_shadow_chain: str = ""
+    llm_shadow_sample_pct: float = 0
+    llm_telemetry_keep_days: int = 30
     # Защита от спама: не больше N сообщений на разбор от человека за окно; 0 — без лимита.
     rate_limit_messages: int = 10
     rate_limit_window_seconds: int = 60
