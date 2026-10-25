@@ -6,6 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
 from catcash import i18n
+from catcash.amounts import expand_sums
 from catcash.llm import prompts
 from catcash.llm.client import Audio, LLMClient, LLMResponse, Purpose
 from catcash.llm.schemas import (
@@ -138,7 +139,7 @@ async def parse_message(
     response = await client.generate_json(
         purpose=purpose,
         system=prompts.system_instruction(**ctx.prompt_args()),
-        user_text=text,
+        user_text=expand_sums(text),  # «такси 100+50» → «такси 150» (SPEC 7.4)
         schema=response_schema(ctx.categories + ctx.income_categories, ctx.members),
         validate=_validate,
     )
@@ -152,7 +153,7 @@ async def parse_correction(
     response = await client.generate_json(
         purpose="correction",
         system=prompts.correction_instruction(**ctx.prompt_args(), record=record),
-        user_text=text,
+        user_text=expand_sums(text),  # «такси 100+50» → «такси 150» (SPEC 7.4)
         schema=response_schema(ctx.categories + ctx.income_categories, ctx.members),
         validate=_validate,
     )
@@ -173,7 +174,7 @@ async def split_message(
     response = await client.generate_json(
         purpose="split",
         system=prompts.split_instruction(**ctx.prompt_args()),
-        user_text=text,
+        user_text=expand_sums(text),  # «такси 100+50» → «такси 150» (SPEC 7.4)
         schema=split_schema(ctx.categories + ctx.income_categories, ctx.members),
         validate=_validate_split,
     )
