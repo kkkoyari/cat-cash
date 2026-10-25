@@ -53,6 +53,14 @@ def create_scheduler(
             "keep_days": deps.settings.backup_keep_days,
         },
     )
+    scheduler.add_job(
+        jobs.llm_calls_cleanup,
+        "cron",
+        hour=3,
+        minute=30,
+        id="llm_calls_cleanup",
+        kwargs={"sessionmaker": sessionmaker, "keep_days": deps.settings.llm_telemetry_keep_days},
+    )
     fx_kwargs = {"sessionmaker": sessionmaker, "provider": rate_provider}
     scheduler.add_job(jobs.fx_refresh, "cron", hour=0, minute=15, id="fx_refresh", kwargs=fx_kwargs)
     # При старте — если курсов за сегодня (UTC) ещё нет.

@@ -190,18 +190,19 @@ class FakeLLM:
         base = {"amount": None, "currency": None, "category": None, "note": None, "date": None}
         self.splits[text] = [base | record for record in records]
 
-    async def generate_json(self, *, model, system, user_text, schema, validate, audio=None):
+    async def generate_json(self, *, purpose, system, user_text, schema, validate, audio=None):
         from catcash.llm.client import LLMError, LLMResponse
 
         if audio is not None:  # голосовое: ответ ищем по «содержимому» аудио
             user_text = "voice:" + audio.data.decode()
-        self.calls.append({"model": model, "system": system, "text": user_text, "schema": schema})
+        call = {"purpose": purpose, "system": system, "text": user_text, "schema": schema}
+        self.calls.append(call)
         is_split = "records" in schema["properties"]
         known = self.splits if is_split else self.responses
         if self.failing or user_text not in known:
             raise LLMError("fake failure")
         data = {"records": self.splits[user_text]} if is_split else self.responses[user_text]
-        return LLMResponse(value=validate(data), data=data, model=model, latency_ms=7)
+        return LLMResponse(value=validate(data), data=data, model="fake:model", latency_ms=7)
 
 
 class FakeRates:

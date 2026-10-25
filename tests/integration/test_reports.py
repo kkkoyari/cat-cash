@@ -137,8 +137,8 @@ async def test_invalid_query_retried_with_questions_model(env):
     await env.onboard()
     env.llm.answer("сколько вообще?", intent="question", query=None)
     await env.feed(env.upd.message(HUMAN, "сколько вообще?"))
-    models = [call["model"] for call in env.llm.calls]
-    assert models == [env.settings.gemini_model, env.settings.gemini_model_questions]
+    purposes = [call["purpose"] for call in env.llm.calls]
+    assert purposes == ["parse", "questions"]
     assert env.sent == [texts.QUESTION_UNCLEAR]
 
 

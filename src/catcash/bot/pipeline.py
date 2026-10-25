@@ -134,7 +134,7 @@ async def run_parse(
     sent_at: datetime,
     audio: Audio | None = None,
 ) -> ParseResult | None:
-    """None — оба вызова LLM не удались, сообщение уходит в pending.
+    """None — LLM-роутер не справился (все звенья), сообщение уходит в pending.
 
     Для голосового text не используется: расшифровка приходит в outcome.parsed.transcript.
     """
@@ -142,28 +142,22 @@ async def run_parse(
     ctx = await records.parse_context(session, space, catalog, sent_at)
     try:
         if audio is not None:
-            outcome, response = await parser.parse_voice(
-                deps.llm, deps.settings.gemini_model, ctx, audio
-            )
+            outcome, response = await parser.parse_voice(deps.llm, ctx, audio)
             text = (outcome.parsed.transcript or "").strip() or _t(space).VOICE_PLACEHOLDER
         else:
-            outcome, response = await parser.parse_message(
-                deps.llm, deps.settings.gemini_model, ctx, text
-            )
+            outcome, response = await parser.parse_message(deps.llm, ctx, text)
     except LLMError:
         return None
     if outcome.kind == "multiple":
         try:
-            outcome, _ = await parser.split_message(
-                deps.llm, deps.settings.gemini_model, ctx, text, outcome.parsed
-            )
+            outcome, _ = await parser.split_message(deps.llm, ctx, text, outcome.parsed)
         except LLMError:
             return None  # доразберём целиком задачей llm_retry
     if outcome.kind == "question" and not reports.query_is_valid(outcome.parsed.query):
         # SPEC 8.3 п. 4: невалидный query — повторно, моделью для вопросов
         try:
             retry, retry_response = await parser.parse_message(
-                deps.llm, deps.settings.gemini_model_questions, ctx, text
+                deps.llm, ctx, text, purpose="questions"
             )
         except LLMError:
             retry = None
@@ -701,9 +695,7 @@ async def handle_correction(
         else records.snapshot(record, catalog, space)
     )
     try:
-        outcome, _ = await parser.parse_correction(
-            deps.llm, deps.settings.gemini_model, ctx, snapshot, text
-        )
+        outcome, _ = await parser.parse_correction(deps.llm, ctx, snapshot, text)
     except LLMError:
         await sending.send(bot, space, chat_id, _t(space).CORRECTION_FAILED, reply_parameters=reply)
         return
