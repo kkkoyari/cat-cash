@@ -23,7 +23,7 @@ async def switch(
 ) -> None:
     """В личке — язык пользователя и его личного спейса, в группе — язык спейса группы.
 
-    Подтверждение — уже на новом языке; в личке вместе с ним приходит нижнее меню.
+    Подтверждение — уже на новом языке.
     """
     if chat.type == "private":
         change = await spaces.set_user_language(session, user, space, code)
@@ -36,7 +36,9 @@ async def switch(
     if change is not None and change.renamed:
         text += "\n" + t.LANGUAGE_CATEGORIES_RENAMED
     if chat.type == "private":
-        await menu.send_with_menu(bot, session, user, chat.id, text, t)
+        await bot.send_message(
+            chat.id, text, reply_markup=await menu.remove_keyboard(session, user)
+        )
     else:
         assert space is not None
         await sending.send(bot, space, chat.id, text)

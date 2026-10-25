@@ -38,14 +38,6 @@ def test_category_names_cover_starter_keys():
         assert len(names) == len(set(names))  # уникальны без учёта регистра, как в БД
 
 
-def test_menu_labels_do_not_overlap():
-    labels = [
-        getattr(t, name) for t in i18n.all_texts() for name in dir(t) if name.startswith("MENU_")
-    ]
-    labels = [x for x in labels if x not in (ru.MENU_PLACEHOLDER, en.MENU_PLACEHOLDER)]
-    assert len(labels) == len(set(labels))
-
-
 @pytest.mark.parametrize(
     ("code", "language"),
     [

@@ -57,8 +57,8 @@ class User(Base):
     timezone: Mapped[str] = mapped_column(Text, nullable=False)
     # Язык интерфейса (SPEC 16): ставится по language_code при первом контакте, дальше — /lang.
     language: Mapped[str] = mapped_column(Text, nullable=False, server_default=sql_text("'ru'"))
-    # На каком языке пользователю последний раз отправлено нижнее меню; NULL — ещё не видел.
-    # Отличается от language — бот один раз присылает меню заново (SPEC 16).
+    # Нижняя клавиатура (была в версии 62325ab, потом убрана) показана пользователю — на этом
+    # языке; бот скроет её ReplyKeyboardRemove и обнулит отметку (SPEC 16). NULL — клавиатуры нет.
     menu_language: Mapped[str | None] = mapped_column(Text)
     # Циклическая ссылка users <-> spaces: FK создаётся отдельным шагом миграции.
     personal_space_id: Mapped[int | None] = mapped_column(

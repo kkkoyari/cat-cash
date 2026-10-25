@@ -150,7 +150,6 @@ class ContextMiddleware(BaseMiddleware):
                 chat.id,
                 t.GROUP_WELCOME,
                 message_thread_id=topics.send_thread(thread),
-                reply_markup=keyboards.chat_menu(chat.type, t),
             )
         if ctx.space is not None and ctx.space.type == "family":
             if not await self._in_work_topic(event, chat, thread, ctx.space, session, bot):
