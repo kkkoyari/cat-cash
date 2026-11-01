@@ -162,6 +162,13 @@ class InboundMessage(Base):
             "id",
             postgresql_where=sql_text("status = 'pending'"),
         ),
+        # ответ reply-ем на переспрос: какое сообщение переспрашивали
+        Index(
+            "ix_inbound_messages_chat_id_clarification_message_id",
+            "chat_id",
+            "clarification_message_id",
+            postgresql_where=sql_text("clarification_message_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = _id()
@@ -182,6 +189,13 @@ class InboundMessage(Base):
     voice_file_id: Mapped[str | None] = mapped_column(Text)
     # Сообщение «⏳ Запишу чуть позже»: удаляется после доразбора (SPEC 7.7, журнал решений).
     wait_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    # Переспрос бота на это сообщение (текст и id): ответ на него разбирается с контекстом (8.3).
+    clarification: Mapped[str | None] = mapped_column(Text)
+    clarification_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    # Это сообщение — ответ на переспрос к сообщению answers_inbound_id.
+    answers_inbound_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("inbound_messages.id")
+    )
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
 

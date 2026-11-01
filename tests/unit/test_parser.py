@@ -7,7 +7,7 @@ import pytest
 
 from catcash.i18n import ru as texts
 from catcash.i18n.ru import CATEGORY_NAMES as RU_NAMES
-from catcash.llm import parser
+from catcash.llm import parser, prompts
 from catcash.llm.schemas import ParsedMessage, response_schema
 from catcash.services.spaces import DEFAULT_CATEGORIES, DEFAULT_INCOME_CATEGORIES
 
@@ -142,3 +142,12 @@ def test_response_schema_has_category_enum():
     category = schema["properties"]["category"]["anyOf"][0]
     assert category["enum"] == CATEGORIES + INCOME
     assert set(schema["required"]) == set(schema["properties"])
+
+
+def test_dialog_instruction():
+    assert prompts.dialog_instruction(()) == ""
+    dialog = (parser.Turn("кофе", "Сколько стоил кофе?"), parser.Turn('"300"', "В какой валюте?"))
+    text = prompts.dialog_instruction(dialog)
+    assert text.index('Пользователь: "кофе"') < text.index('Ты переспросил: "Сколько стоил кофе?"')
+    assert 'Пользователь: "\\"300\\""' in text  # кавычки в тексте пользователя экранируются
+    assert "разбери только его" in text

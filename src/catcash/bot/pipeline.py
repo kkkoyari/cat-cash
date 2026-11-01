@@ -5,8 +5,8 @@
 
 import json
 import logging
-from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -35,6 +35,9 @@ from catcash.services.records import Catalog
 log = logging.getLogger(__name__)
 
 MAX_VOICE_SECONDS = 60
+# Ответ на переспрос без reply: следующее сообщение того же автора не позже этого (SPEC 8.3)
+CLARIFICATION_WINDOW = timedelta(minutes=15)
+MAX_DIALOG_DEPTH = 3  # сколько прежних переспросов цепочки видит модель
 
 ParseResult = tuple[parser.Outcome, LLMResponse[ParsedMessage], Catalog]
 
@@ -133,13 +136,16 @@ async def run_parse(
     text: str,
     sent_at: datetime,
     audio: Audio | None = None,
+    dialog: tuple[parser.Turn, ...] = (),
 ) -> ParseResult | None:
     """None — LLM-роутер не справился (все звенья), сообщение уходит в pending.
 
     Для голосового text не используется: расшифровка приходит в outcome.parsed.transcript.
+    dialog — сообщение отвечает на переспрос: прежние сообщения и вопросы бота.
     """
     catalog = await records.load_catalog(session, space)
     ctx = await records.parse_context(session, space, catalog, sent_at)
+    ctx = replace(ctx, dialog=dialog)
     try:
         if audio is not None:
             outcome, response = await parser.parse_voice(deps.llm, ctx, audio)
@@ -182,6 +188,47 @@ class Existing:
     @property
     def single_allocation(self) -> BudgetAllocation | None:
         return self.allocations[0] if len(self.allocations) == 1 and not self.txs else None
+
+
+async def _dialog(
+    session: AsyncSession, space: Space, inbound: InboundMessage
+) -> list[InboundMessage]:
+    """Сообщения, на переспросы к которым по цепочке отвечает inbound, — от первого (SPEC 8.3)."""
+    chain: list[InboundMessage] = []
+    parent_id = inbound.answers_inbound_id
+    while parent_id is not None and len(chain) < MAX_DIALOG_DEPTH:
+        parent = await inbound_repo.get(session, space.id, parent_id)
+        if parent is None or parent.clarification is None:
+            break
+        chain.append(parent)
+        parent_id = parent.answers_inbound_id
+    return chain[::-1]
+
+
+async def _answered(
+    session: AsyncSession,
+    space: Space,
+    author: User,
+    chat_id: int,
+    reply_to_message_id: int | None,
+    sent_at: datetime,
+) -> InboundMessage | None:
+    """Сообщение, на переспрос к которому отвечает новое (SPEC 8.3).
+
+    Reply на переспрос — от любого участника и в любое время; без reply — следующее сообщение
+    того же автора, если его прошлое осталось без записи из-за переспроса, и не позже
+    CLARIFICATION_WINDOW.
+    """
+    if reply_to_message_id is not None:
+        asked = await inbound_repo.get_by_clarification(
+            session, space.id, chat_id, reply_to_message_id
+        )
+        if asked is not None:
+            return asked
+    last = await inbound_repo.last_by_user(session, space.id, chat_id, author.id)
+    if last is None or last.status != "unclear" or last.clarification_message_id is None:
+        return None
+    return last if sent_at - last.message_sent_at <= CLARIFICATION_WINDOW else None
 
 
 async def _existing(session: AsyncSession, space: Space, inbound: InboundMessage) -> Existing:
@@ -229,31 +276,42 @@ async def deliver(
     author: User,
     result: ParseResult,
 ) -> None:
-    """Сохраняет запись (или несколько) или переспрашивает; обновляет inbound_messages."""
+    """Сохраняет запись (или несколько) или переспрашивает; обновляет inbound_messages.
+
+    Ответ на переспрос: запись — от автора первого сообщения цепочки, raw_text — весь диалог.
+    """
     outcome, response, catalog = result
     existing = await _existing(session, space, inbound)
+    chain = await _dialog(session, space, inbound)
+    raw_text = " / ".join([*(m.text for m in chain), inbound.text])
+    if chain and chain[0].user_id != author.id:
+        author = await users_repo.get(session, chain[0].user_id) or author
     fields: dict[str, Any] = {
         "model": response.model,
         "llm_response": _jsonable(response.data),
         "latency_ms": response.latency_ms,
+        "clarification": None,
+        "clarification_message_id": None,
     }
     reply = _reply_to(inbound.message_id)
 
     if outcome.kind in ("record", "allocation"):
         try:
-            await _save_one(bot, session, space, inbound, author, outcome, catalog, existing)
+            await _save_one(
+                bot, session, space, inbound, author, outcome, catalog, existing, raw_text
+            )
             kind = "transaction" if outcome.kind == "record" else "allocation"
             fields.update(status="parsed", result_kind=kind)
         except currency.UnsupportedCurrencyError as exc:
             # нет курса базовой валюты или курс пропал между проверкой и сохранением
-            await sending.send(
-                bot,
-                space,
-                inbound.chat_id,
-                _t(space).unknown_currency(exc.currency),
-                reply_parameters=reply,
+            text = _t(space).unknown_currency(exc.currency)
+            asked = await sending.send(bot, space, inbound.chat_id, text, reply_parameters=reply)
+            fields.update(
+                status="unclear",
+                result_kind="unclear",
+                clarification=text,
+                clarification_message_id=asked.message_id,
             )
-            fields.update(status="unclear", result_kind="unclear")
     elif outcome.kind == "multiple" and outcome.parts:
         # агент-делитель: старые записи этого сообщения — прочь, каждую новую — своей карточкой
         await _drop_all(bot, session, space, existing, author)
@@ -261,7 +319,7 @@ async def deliver(
         for part in outcome.parts:
             try:
                 if part.kind in ("record", "allocation"):
-                    await _create(bot, session, space, inbound, author, part, catalog)
+                    await _create(bot, session, space, inbound, author, part, catalog, raw_text)
                     saved += 1
                     continue
                 problem = part.reply or _t(space).UNCLEAR
@@ -288,7 +346,10 @@ async def deliver(
             )  # fmt: skip
         else:
             text = outcome.reply or _t(space).UNCLEAR
-        await sending.send(bot, space, inbound.chat_id, text, reply_parameters=reply)
+        sent = await sending.send(bot, space, inbound.chat_id, text, reply_parameters=reply)
+        if outcome.kind == "unclear":
+            # запомнить вопрос: ответ на него разберём вместе с этим сообщением
+            fields.update(clarification=text, clarification_message_id=sent.message_id)
         if outcome.kind in ("unclear", "multiple"):
             fields.update(status="unclear", result_kind=outcome.kind)
         else:
@@ -316,6 +377,7 @@ async def _save_one(
     outcome: parser.Outcome,
     catalog: Catalog,
     existing: Existing,
+    raw_text: str,
 ) -> None:
     """Одна запись: обновить ту, что уже есть для этого сообщения, или создать заново."""
     fallback = await records.default_currency(session, space, author.id)
@@ -324,7 +386,7 @@ async def _save_one(
         if old is not None and old.type == records.TX_TYPES[outcome.parsed.intent]:
             tx = await records.update_transaction(
                 session, space, catalog, old, outcome.parsed,
-                editor_id=author.id, now=datetime.now(UTC), raw_text=inbound.text,
+                editor_id=author.id, now=datetime.now(UTC), raw_text=raw_text,
                 fallback_currency=fallback,
             )  # fmt: skip
             await refresh_card(bot, session, space, tx)
@@ -338,12 +400,12 @@ async def _save_one(
         if old_allocation is not None:
             allocation = await records.update_allocation(
                 session, space, catalog, old_allocation, outcome.parsed,
-                raw_text=inbound.text, fallback_currency=fallback,
+                raw_text=raw_text, fallback_currency=fallback,
             )  # fmt: skip
             await refresh_allocation_card(bot, session, space, allocation)
             return
     # создаём новую, затем убираем прежние (тип сменился или записей было несколько)
-    await _create(bot, session, space, inbound, author, outcome, catalog)
+    await _create(bot, session, space, inbound, author, outcome, catalog, raw_text)
     await _drop_all(bot, session, space, existing, author)
 
 
@@ -355,13 +417,14 @@ async def _create(
     author: User,
     outcome: parser.Outcome,
     catalog: Catalog,
+    raw_text: str,
 ) -> None:
     """Новая запись или добавка с карточкой ответом на исходное сообщение."""
     now = datetime.now(UTC)
     if outcome.kind == "allocation":
         allocation = await records.create_allocation(
             session, space, catalog, outcome.parsed,
-            author_id=author.id, raw_text=inbound.text, source_chat_id=inbound.chat_id,
+            author_id=author.id, raw_text=raw_text, source_chat_id=inbound.chat_id,
             source_message_id=inbound.message_id, inbound_message_id=inbound.id, now=now,
         )  # fmt: skip
         card = await sending.send(
@@ -378,7 +441,7 @@ async def _create(
         return
     tx = await records.create_transaction(
         session, space, catalog, outcome.parsed,
-        author_id=author.id, raw_text=inbound.text,
+        author_id=author.id, raw_text=raw_text,
         message_sent_at=inbound.message_sent_at, source_chat_id=inbound.chat_id,
         source_message_id=inbound.message_id, inbound_message_id=inbound.id, now=now,
     )  # fmt: skip
@@ -529,8 +592,11 @@ async def _parse_inbound(
     except TelegramAPIError:
         log.warning("voice download failed", extra={"inbound_id": inbound.id})
         return None
+    dialog = tuple(
+        parser.Turn(m.text, m.clarification or "") for m in await _dialog(session, space, inbound)
+    )
     result = await run_parse(
-        session, deps, space, inbound.text, inbound.message_sent_at, audio=audio
+        session, deps, space, inbound.text, inbound.message_sent_at, audio=audio, dialog=dialog
     )
     if result is not None and audio is not None:
         transcript = (result[0].parsed.transcript or "").strip() or _t(space).VOICE_PLACEHOLDER
@@ -576,6 +642,7 @@ async def handle_message(
     message_id: int,
     text: str,
     sent_at: datetime,
+    reply_to_message_id: int | None = None,
 ) -> None:
     if len(text) > parser.MAX_TEXT_LENGTH:
         await sending.send(
@@ -584,6 +651,7 @@ async def handle_message(
         return
     if not await allowed(bot, deps, space, author, chat_id, message_id):
         return
+    answered = await _answered(session, space, author, chat_id, reply_to_message_id, sent_at)
     inbound = await inbound_repo.insert_new(
         session,
         space_id=space.id,
@@ -592,6 +660,7 @@ async def handle_message(
         message_id=message_id,
         text=text,
         message_sent_at=sent_at,
+        answers_inbound_id=answered.id if answered else None,
     )
     if inbound is None:  # повторная доставка апдейта
         return
@@ -610,6 +679,7 @@ async def handle_voice(
     file_id: str,
     duration: int,
     sent_at: datetime,
+    reply_to_message_id: int | None = None,
 ) -> None:
     """Голосовое до минуты — в Gemini тем же запросом (SPEC 14.1)."""
     if duration > MAX_VOICE_SECONDS:
@@ -619,6 +689,7 @@ async def handle_voice(
         return
     if not await allowed(bot, deps, space, author, chat_id, message_id):
         return
+    answered = await _answered(session, space, author, chat_id, reply_to_message_id, sent_at)
     inbound = await inbound_repo.insert_new(
         session,
         space_id=space.id,
@@ -629,6 +700,7 @@ async def handle_voice(
         message_sent_at=sent_at,
         input_kind="voice",
         voice_file_id=file_id,
+        answers_inbound_id=answered.id if answered else None,
     )
     if inbound is None:  # повторная доставка апдейта
         return
