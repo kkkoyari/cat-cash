@@ -1,6 +1,7 @@
 """Шаблоны промптов (SPEC 7.3, 7.6)."""
 
 import json
+from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
@@ -115,6 +116,25 @@ def split_instruction(
         "(не больше 10), в порядке, в каком они идут в тексте. intent каждого — expense, "
         "income или allocate; общие для всех слова (дата, валюта) применяй к каждой записи.\n\n"
         + _rules(default_category, language)
+    )
+
+
+def dialog_instruction(dialog: Sequence[tuple[str, str]]) -> str:
+    """Сообщение — ответ на переспрос: модель видит прежние сообщения и свои вопросы (SPEC 8.3)."""
+    if not dialog:
+        return ""
+    lines = "\n".join(
+        f"Пользователь: {json.dumps(text, ensure_ascii=False)}\n"
+        f"Ты переспросил: {json.dumps(question, ensure_ascii=False)}"
+        for text, question in dialog
+    )
+    return (
+        "\n\nНовое сообщение — ответ на твой уточняющий вопрос. Предыдущие сообщения:\n"
+        + lines
+        + "\nРазбери исходное сообщение с учётом всех ответов и верни одну итоговую запись: "
+        "новое сообщение дополняет или исправляет прежние («да», «нет», сумма, валюта, "
+        "категория, дата). Если новое сообщение не отвечает на вопрос, а само по себе — "
+        "отдельная запись или вопрос, разбери только его."
     )
 
 

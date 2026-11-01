@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from catcash import i18n
 from catcash.amounts import expand_sums
@@ -25,6 +25,13 @@ CENT = Decimal("0.01")
 OutcomeKind = Literal["record", "allocation", "question", "unclear", "multiple"]
 
 
+class Turn(NamedTuple):
+    """Сообщение пользователя и переспрос бота на него (SPEC 8.3)."""
+
+    text: str
+    clarification: str
+
+
 @dataclass(frozen=True)
 class ParseContext:
     today: date  # местная дата отправки сообщения
@@ -37,6 +44,7 @@ class ParseContext:
     members: list[str] = field(default_factory=list)
     supported_currencies: frozenset[str] = frozenset()  # валюты последней загрузки курсов
     language: str = "ru"  # язык спейса: ответы и переспросы (SPEC 16)
+    dialog: tuple[Turn, ...] = ()  # сообщение — ответ на переспрос: прежние шаги, от первого
 
     def prompt_args(self) -> dict[str, Any]:
         return {
@@ -138,7 +146,8 @@ async def parse_message(
     """
     response = await client.generate_json(
         purpose=purpose,
-        system=prompts.system_instruction(**ctx.prompt_args()),
+        system=prompts.system_instruction(**ctx.prompt_args())
+        + prompts.dialog_instruction(ctx.dialog),
         user_text=expand_sums(text),  # «такси 100+50» → «такси 150» (SPEC 7.4)
         schema=response_schema(ctx.categories + ctx.income_categories, ctx.members),
         validate=_validate,
@@ -173,7 +182,8 @@ async def split_message(
     """
     response = await client.generate_json(
         purpose="split",
-        system=prompts.split_instruction(**ctx.prompt_args()),
+        system=prompts.split_instruction(**ctx.prompt_args())
+        + prompts.dialog_instruction(ctx.dialog),
         user_text=expand_sums(text),  # «такси 100+50» → «такси 150» (SPEC 7.4)
         schema=split_schema(ctx.categories + ctx.income_categories, ctx.members),
         validate=_validate_split,
@@ -190,7 +200,9 @@ async def parse_voice(
     client: LLMClient, ctx: ParseContext, audio: Audio
 ) -> tuple[Outcome, LLMResponse[ParsedMessage]]:
     """Голосовое: тот же разбор, аудио — во вложении, в ответе ещё и transcript."""
-    system = prompts.system_instruction(**ctx.prompt_args())
+    system = prompts.system_instruction(**ctx.prompt_args()) + prompts.dialog_instruction(
+        ctx.dialog
+    )
     response = await client.generate_json(
         purpose="parse",
         system=prompts.VOICE_TASK + "\n\n" + system,

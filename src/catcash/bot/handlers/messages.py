@@ -9,6 +9,11 @@ from catcash.db.models import Space, User
 from catcash.i18n import Texts
 
 
+def _reply_to(message: Message) -> int | None:
+    """id сообщения, на которое ответили reply-ем: вдруг это переспрос бота (SPEC 8.3)."""
+    return message.reply_to_message.message_id if message.reply_to_message else None
+
+
 async def on_text(
     message: Message,
     session: AsyncSession,
@@ -30,6 +35,7 @@ async def on_text(
         message_id=message.message_id,
         text=message.text,
         sent_at=message.date,
+        reply_to_message_id=_reply_to(message),
     )
     await menu.hide_stale_keyboard(message, bot, session, user, t)
 
@@ -56,6 +62,7 @@ async def on_voice(
         file_id=message.voice.file_id,
         duration=message.voice.duration,
         sent_at=message.date,
+        reply_to_message_id=_reply_to(message),
     )
     await menu.hide_stale_keyboard(message, bot, session, user, t)
 
