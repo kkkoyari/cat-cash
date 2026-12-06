@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy import case, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from catcash.db.models import BudgetAllocation, Transaction
@@ -17,6 +17,43 @@ async def space_has_records(session: AsyncSession, space_id: int) -> bool:
         )
     )
     return bool((await session.execute(stmt)).scalar())
+
+
+async def space_has_entries(session: AsyncSession, space_id: int) -> bool:
+    """Записал ли кто-то в спейсе хоть что-то сам: поправка баланса (сверка) не считается."""
+    stmt = select(
+        or_(
+            exists().where(Transaction.space_id == space_id, Transaction.type != "ADJUSTMENT"),
+            exists().where(BudgetAllocation.space_id == space_id),
+        )
+    )
+    return bool((await session.execute(stmt)).scalar())
+
+
+async def created_between(
+    session: AsyncSession, space_id: int, start: datetime, end: datetime
+) -> bool:
+    """Записывали ли что-нибудь в спейсе в [start, end) (specs/v2 В13)."""
+    stmt = select(
+        exists().where(
+            Transaction.space_id == space_id,
+            Transaction.deleted_at.is_(None),
+            Transaction.created_at >= start,
+            Transaction.created_at < end,
+        )
+    )
+    return bool((await session.execute(stmt)).scalar())
+
+
+async def expense_stats(session: AsyncSession, space_id: int) -> tuple[datetime | None, int]:
+    """Время первого расхода спейса и число расходов (specs/v2 В12)."""
+    stmt = select(func.min(Transaction.spent_at), func.count()).where(
+        Transaction.space_id == space_id,
+        Transaction.type == "EXPENSE",
+        Transaction.deleted_at.is_(None),
+    )
+    first, count = (await session.execute(stmt)).one()
+    return first, int(count)
 
 
 async def create(session: AsyncSession, **values: Any) -> Transaction:
@@ -70,10 +107,19 @@ async def update_fields(session: AsyncSession, space_id: int, tx_id: int, **valu
     )
 
 
-async def sum_income(session: AsyncSession, space_id: int) -> Any:
-    stmt = select(func.coalesce(func.sum(Transaction.base_amount), 0)).where(
+# знак записи в балансе (specs/v2 В4): доход +, расход −, остальные — по direction
+BALANCE_SIGN = case(
+    (Transaction.type == "INCOME", 1),
+    (Transaction.type == "EXPENSE", -1),
+    (Transaction.direction == "in", 1),
+    else_=-1,
+)
+
+
+async def balance(session: AsyncSession, space_id: int) -> Any:
+    """Σ знак × base_amount по всем живым записям спейса за всё время."""
+    stmt = select(func.coalesce(func.sum(BALANCE_SIGN * Transaction.base_amount), 0)).where(
         Transaction.space_id == space_id,
-        Transaction.type == "INCOME",
         Transaction.deleted_at.is_(None),
     )
     return (await session.execute(stmt)).scalar_one()
@@ -198,3 +244,83 @@ async def for_export(session: AsyncSession, space_id: int, f: Filters) -> list[T
         .order_by(Transaction.spent_at, Transaction.id)
     )
     return list((await session.execute(stmt)).scalars())
+
+
+# --- накопления и долги (specs/v2 В5, В6) ---
+
+# out — в фонд (+ фонд), in — из фонда (− фонд)
+_FUND_SIGN = case((Transaction.direction == "out", 1), else_=-1)
+
+
+async def fund_balances(
+    session: AsyncSession, space_id: int, exclude_id: int | None = None
+) -> dict[int, Any]:
+    """Остаток каждого фонда: Σ out − Σ in по категории, в базовой валюте."""
+    conditions = [
+        Transaction.space_id == space_id,
+        Transaction.type == "SAVING",
+        Transaction.deleted_at.is_(None),
+    ]
+    if exclude_id is not None:
+        conditions.append(Transaction.id != exclude_id)
+    stmt = (
+        select(Transaction.category_id, func.sum(_FUND_SIGN * Transaction.base_amount))
+        .where(*conditions)
+        .group_by(Transaction.category_id)
+    )
+    return {k: v for k, v in (await session.execute(stmt)).all()}
+
+
+@dataclass(frozen=True)
+class Debt:
+    counterparty: str  # как написано в последней записи
+    currency: str
+    owed: Any  # > 0 — должны мне, < 0 — должен я
+
+
+async def debts(session: AsyncSession, space_id: int) -> list[Debt]:
+    """По каждому контрагенту (без учёта регистра) и валюте записи: Σ out − Σ in в original."""
+    key = func.lower(Transaction.counterparty)
+    sign = case((Transaction.direction == "out", 1), else_=-1)
+    stmt = (
+        select(
+            func.max(Transaction.counterparty),
+            Transaction.original_currency,
+            func.sum(sign * Transaction.original_amount),
+        )
+        .where(
+            Transaction.space_id == space_id,
+            Transaction.type == "DEBT",
+            Transaction.deleted_at.is_(None),
+        )
+        .group_by(key, Transaction.original_currency)
+        .order_by(func.max(Transaction.spent_at).desc())
+    )
+    return [Debt(name, code.strip(), owed) for name, code, owed in await session.execute(stmt)]
+
+
+async def counterparties(session: AsyncSession, space_id: int, limit: int = 30) -> list[str]:
+    """Известные имена должников и кредиторов — в промпт, чтобы «Сане» и «Саня» совпали."""
+    stmt = (
+        select(func.max(Transaction.counterparty))
+        .where(
+            Transaction.space_id == space_id,
+            Transaction.type == "DEBT",
+            Transaction.deleted_at.is_(None),
+        )
+        .group_by(func.lower(Transaction.counterparty))
+        .order_by(func.max(Transaction.spent_at).desc())
+        .limit(limit)
+    )
+    return list((await session.execute(stmt)).scalars())
+
+
+async def recent_currencies(session: AsyncSession, space_id: int, limit: int) -> list[str]:
+    stmt = (
+        select(Transaction.original_currency)
+        .where(Transaction.space_id == space_id, Transaction.deleted_at.is_(None))
+        .group_by(Transaction.original_currency)
+        .order_by(func.max(Transaction.created_at).desc())
+        .limit(limit)
+    )
+    return [code.strip() for code in (await session.execute(stmt)).scalars()]

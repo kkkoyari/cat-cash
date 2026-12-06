@@ -1,7 +1,7 @@
 """ORM-модели. Целевая схема — SPEC.md, раздел 6."""
 
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any
 
@@ -19,6 +19,7 @@ from sqlalchemy import (
     Numeric,
     SmallInteger,
     Text,
+    Time,
     UniqueConstraint,
     Uuid,
     func,
@@ -97,6 +98,12 @@ class Space(Base):
     topic_id: Mapped[int | None] = mapped_column(BigInteger)
     # Язык чата спейса: сообщения бота, стартовые категории (SPEC 16). Личный — как у владельца.
     language: Mapped[str] = mapped_column(Text, nullable=False, server_default=sql_text("'ru'"))
+    # Последнее предложение включить категорию каталога (specs/v2 В9): не чаще раза в сутки.
+    category_suggested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # «Не надо» под бюджетом по тратам (specs/v2 В12): не предлагать 30 дней.
+    budget_suggest_declined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Вечернее напоминание (specs/v2 В13), местное время; NULL — выключено.
+    reminder_time: Mapped[time | None] = mapped_column(Time)
     created_at: Mapped[datetime] = _now()
 
 
@@ -118,7 +125,7 @@ class SpaceMember(Base):
 
 class Category(Base):
     __tablename__ = "categories"
-    __table_args__ = (CheckConstraint("kind IN ('expense','income')", name="kind"),)
+    __table_args__ = (CheckConstraint("kind IN ('expense','income','savings')", name="kind"),)
 
     id: Mapped[int] = _id()
     space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), nullable=False)
@@ -136,6 +143,8 @@ class Category(Base):
     # Ключ стартовой категории (groceries, salary, …): по нему название переводится при смене
     # языка (SPEC 16). NULL — категория пользователя или переименованная стартовая.
     default_key: Mapped[str | None] = mapped_column(Text)
+    # Категория каталога (specs/v2 В9): «Не надо» под предложением включить — больше не предлагать.
+    suggest_declined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 Index(
@@ -152,7 +161,8 @@ class InboundMessage(Base):
         CheckConstraint("input_kind IN ('text','voice')", name="input_kind"),
         CheckConstraint("status IN ('pending','parsed','unclear','failed')", name="status"),
         CheckConstraint(
-            "result_kind IN ('transaction','allocation','question','unclear','multiple')",
+            "result_kind IN "
+            "('transaction','allocation','question','set_balance','unclear','multiple')",
             name="result_kind",
         ),
         UniqueConstraint("chat_id", "message_id"),
@@ -187,8 +197,9 @@ class InboundMessage(Base):
     latency_ms: Mapped[int | None] = mapped_column(Integer)
     # Этап 6: file_id голосового — чтобы доразобрать его задачей llm_retry.
     voice_file_id: Mapped[str | None] = mapped_column(Text)
-    # Сообщение «⏳ Запишу чуть позже»: удаляется после доразбора (SPEC 7.7, журнал решений).
-    wait_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    # Сообщение бота «⏳ Записываю…»: в него редактируется результат разбора (specs/v2.md, В1);
+    # пока сообщение в pending — это «Разбор задерживается…». После ответа — null.
+    reply_message_id: Mapped[int | None] = mapped_column(BigInteger)
     # Переспрос бота на это сообщение (текст и id): ответ на него разбирается с контекстом (8.3).
     clarification: Mapped[str | None] = mapped_column(Text)
     clarification_message_id: Mapped[int | None] = mapped_column(BigInteger)
@@ -203,7 +214,17 @@ class InboundMessage(Base):
 class Transaction(Base):
     __tablename__ = "transactions"
     __table_args__ = (
-        CheckConstraint("type IN ('EXPENSE','INCOME')", name="type"),
+        CheckConstraint("type IN ('EXPENSE','INCOME','SAVING','DEBT','ADJUSTMENT')", name="type"),
+        CheckConstraint("direction IN ('in','out')", name="direction"),
+        CheckConstraint(
+            "(type IN ('EXPENSE','INCOME')) = (direction IS NULL)", name="direction_by_type"
+        ),
+        CheckConstraint(
+            "(type IN ('DEBT','ADJUSTMENT')) = (category_id IS NULL)", name="category_by_type"
+        ),
+        CheckConstraint(
+            "(type = 'DEBT') = (counterparty IS NOT NULL)", name="counterparty_by_type"
+        ),
         CheckConstraint("original_amount > 0", name="original_amount_positive"),
         CheckConstraint("exchange_rate > 0", name="exchange_rate_positive"),
         Index(
@@ -250,10 +271,11 @@ class Transaction(Base):
         BigInteger, ForeignKey("inbound_messages.id")
     )
     type: Mapped[str] = mapped_column(Text, nullable=False)
-    # Категория обязательна у расходов и (с этапа 6) у доходов; её kind совпадает с type.
-    category_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("categories.id"), nullable=False
-    )
+    # Знак для баланса у SAVING, DEBT, ADJUSTMENT: in — деньги пришли, out — ушли (specs/v2 В4).
+    direction: Mapped[str | None] = mapped_column(Text)
+    # Категория: у расходов, доходов и накоплений (фонд); у долгов и корректировок её нет.
+    category_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("categories.id"))
+    counterparty: Mapped[str | None] = mapped_column(Text)  # с кем долг (DEBT)
     original_amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
     original_currency: Mapped[str] = mapped_column(Currency, nullable=False)
     exchange_rate: Mapped[Decimal] = mapped_column(Rate, nullable=False)
@@ -457,3 +479,43 @@ class LlmCall(Base):
     completion_tokens: Mapped[int | None] = mapped_column(Integer)
     error_code: Mapped[str | None] = mapped_column(Text)
     agreement: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+
+
+class Event(Base):
+    """Продуктовая аналитика (specs/v2.md, В16): без текста сообщений, сумм и имён."""
+
+    __tablename__ = "events"
+    __table_args__ = (Index("ix_events_name_occurred_at", "name", "occurred_at"),)
+
+    id: Mapped[int] = _id()
+    occurred_at: Mapped[datetime] = _now()
+    user_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    space_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("spaces.id"))
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    props: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=sql_text("'{}'::jsonb")
+    )
+
+
+class SpaceHint(Base):
+    """Память спейса (specs/v2.md В8): заметка → тип и категория, как их поправил человек."""
+
+    __tablename__ = "space_hints"
+
+    space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), primary_key=True)
+    key: Mapped[str] = mapped_column(Text, primary_key=True)  # нормализованная заметка
+    type: Mapped[str] = mapped_column(Text, nullable=False)  # EXPENSE / INCOME / SAVING / DEBT
+    category_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("categories.id"))
+    hits: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sql_text("1"))
+    updated_at: Mapped[datetime] = _now()
+
+
+class CurrencyAlias(Base):
+    """«рубли» в этом спейсе = BYN (specs/v2.md В8): что вернула модель → что выбрал человек."""
+
+    __tablename__ = "currency_aliases"
+
+    space_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("spaces.id"), primary_key=True)
+    from_code: Mapped[str] = mapped_column(Currency, primary_key=True)
+    to_code: Mapped[str] = mapped_column(Currency, nullable=False)
+    updated_at: Mapped[datetime] = _now()

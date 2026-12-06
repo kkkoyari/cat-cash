@@ -3,18 +3,18 @@
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from catcash import i18n
-from catcash.db.models import Category, Space, User
+from catcash.db.models import BudgetPeriod, Category, Space, User
 from catcash.repositories import budgets as budgets_repo
 from catcash.repositories import categories as categories_repo
 from catcash.repositories import spaces as spaces_repo
 from catcash.repositories import transactions as transactions_repo
 from catcash.repositories import users as users_repo
-from catcash.services import budgets, timeutil, topics
+from catcash.services import budgets, currency, events, timeutil, topics
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +40,39 @@ DEFAULT_INCOME_CATEGORIES: list[tuple[str, str, bool]] = [
     ("other_income", "💰", True),
 ]
 INCOME_ORDER_START = 100
+# фонды накоплений (specs/v2 В5) — после доходных; is_default — куда «отложил» без названия фонда
+DEFAULT_SAVINGS_CATEGORIES: list[tuple[str, str, bool]] = [
+    ("cushion", "🛟", False),
+    ("savings", "🐷", False),
+    ("investments", "📈", True),
+]
+SAVINGS_ORDER_START = 200
+# каталог (specs/v2 В9): расходные категории, которые создаются архивом; бот предлагает их
+# включить, когда трата явно про одну из них
+CATALOG_CATEGORIES: list[tuple[str, str, bool]] = [
+    ("pets", "🐾", False),
+    ("kids", "👶", False),
+    ("education", "📚", False),
+    ("clothes", "👕", False),
+    ("beauty", "💅", False),
+    ("sport", "🏋", False),
+    ("travel", "✈", False),
+    ("telecom", "📱", False),
+    ("utilities", "💡", False),
+    ("rent", "🔑", False),
+    ("car", "🚗", False),
+    ("electronics", "💻", False),
+    ("hobby", "🎮", False),
+    ("charity", "❤", False),
+    ("taxes", "🧾", False),
+    ("loans", "💳", False),
+    ("alcohol", "🍷", False),
+    ("tobacco", "🚬", False),
+    ("insurance", "🏥", False),
+    ("courses", "🎓", False),
+]
+CATALOG_KEYS = frozenset(key for key, _, _ in CATALOG_CATEGORIES)
+CATALOG_ORDER_START = 50
 
 DEFAULT_ALERT_THRESHOLDS = [80, 100]
 
@@ -71,6 +104,20 @@ async def _init_space(session: AsyncSession, space: Space, now: datetime) -> Non
         kind="income",
         first_order=INCOME_ORDER_START,
     )
+    await categories_repo.create_many(
+        session,
+        space.id,
+        _starter(DEFAULT_SAVINGS_CATEGORIES, space.language),
+        kind="savings",
+        first_order=SAVINGS_ORDER_START,
+    )
+    await categories_repo.create_many(
+        session,
+        space.id,
+        _starter(CATALOG_CATEGORIES, space.language),
+        first_order=CATALOG_ORDER_START,
+        archived=True,
+    )
     await budgets_repo.create_alert_rules(session, space.id, DEFAULT_ALERT_THRESHOLDS)
     await budgets.ensure_open_period(session, space, now)
 
@@ -88,7 +135,9 @@ async def ensure_personal_space(
         session,
         owner_user_id=user.id,
         name=i18n.get(locked.language).PERSONAL_SPACE_NAME,
-        base_currency=defaults.currency,
+        base_currency=await currency.guess_currency(
+            session, locked.language_code, defaults.currency
+        ),
         timezone=user.timezone,
         language=locked.language,
     )
@@ -96,6 +145,10 @@ async def ensure_personal_space(
     await spaces_repo.upsert_member(session, space.id, user.id, "owner")
     await _init_space(session, space, now)
     user.personal_space_id = space.id
+    await events.track(
+        session, "personal_space_created", user_id=user.id, space_id=space.id,
+        language=locked.language,
+    )  # fmt: skip
     return space, True
 
 
@@ -130,6 +183,9 @@ async def attach_family_space(
         await spaces_repo.update_space(session, existing.id, status="active", name=title)
         await spaces_repo.upsert_member(session, existing.id, owner.id, "member")
         await budgets.ensure_open_period(session, existing, now)
+        await events.track(
+            session, "family_space_reactivated", user_id=owner.id, space_id=existing.id
+        )
         return existing, True
 
     family = await family_defaults_for(session, owner, defaults)
@@ -148,6 +204,10 @@ async def attach_family_space(
         return space, False
     await spaces_repo.upsert_member(session, space.id, owner.id, "owner")
     await _init_space(session, space, now)
+    await events.track(
+        session, "family_space_created", user_id=owner.id, space_id=space.id,
+        language=space.language,
+    )  # fmt: skip
     return space, True
 
 
@@ -228,21 +288,48 @@ class SettingsInputError(ValueError):
         self.value = value
 
 
-async def set_space_timezone(session: AsyncSession, space: Space, user: User, tz: str) -> None:
-    """Пояс спейса — со следующего периода (открытый не трогаем). Для личного — и пояс владельца."""
+async def set_space_timezone(
+    session: AsyncSession, space: Space, user: User, tz: str, now: datetime
+) -> BudgetPeriod | None:
+    """Пояс спейса — сразу: конец открытого периода пересчитывается. Для личного — и пояс
+    владельца. Возвращает открытый период с новыми границами.
+    """
     if not timeutil.is_valid_timezone(tz):
         raise SettingsInputError("timezone")
     await spaces_repo.update_space(session, space.id, timezone=tz)
     space.timezone = tz
     if space.type == "personal":
         await users_repo.set_timezone(session, user.id, tz)
+    return await budgets.realign_open_period(session, space, now)
 
 
-async def set_month_start_day(session: AsyncSession, space: Space, day: int) -> None:
+async def set_month_start_day(
+    session: AsyncSession, space: Space, day: int, now: datetime
+) -> BudgetPeriod | None:
+    """День начала месяца — сразу: конец открытого периода пересчитывается."""
     if not 1 <= day <= 28:
         raise SettingsInputError("month_day")
     await spaces_repo.update_space(session, space.id, month_start_day=day)
     space.month_start_day = day
+    return await budgets.realign_open_period(session, space, now)
+
+
+REMINDER_TIMES = {"20": time(20), "21": time(21), "22": time(22)}  # значение кнопки — час
+
+
+async def set_reminder(session: AsyncSession, space: Space, value: str) -> time | None:
+    """Вечернее напоминание (specs/v2 В13): "off" или час из REMINDER_TIMES («:» в
+    callback_data нельзя)."""
+    at = REMINDER_TIMES.get(value)
+    if at is None and value != "off":
+        raise SettingsInputError("reminder", value)
+    await spaces_repo.update_space(session, space.id, reminder_time=at)
+    space.reminder_time = at
+    return at
+
+
+def reminder_label(space: Space) -> str | None:
+    return space.reminder_time.strftime("%H:%M") if space.reminder_time else None
 
 
 async def toggle_weekly_report(session: AsyncSession, space: Space) -> bool:
@@ -265,10 +352,69 @@ def split_category_name(text: str) -> tuple[str, str]:
 async def add_category(
     session: AsyncSession, space: Space, text: str, kind: str = "expense"
 ) -> Category:
+    """Новая категория; такая же есть в архиве (или в каталоге) — она и включается."""
     emoji, name = split_category_name(text)
+    archived = next(
+        (
+            c
+            for c in await categories_repo.list_all(session, space.id)
+            if c.is_archived and c.kind == kind and c.name.lower() == name.lower()
+        ),
+        None,
+    )
+    if archived is not None:
+        return await enable_category(session, space, archived.id)
     if await categories_repo.name_taken(session, space.id, name):
         raise SettingsInputError("category_exists", name)
     return await categories_repo.create(session, space.id, name, emoji, kind)
+
+
+SUGGEST_INTERVAL = timedelta(days=1)
+
+
+async def catalog_hidden(session: AsyncSession, space: Space) -> list[Category]:
+    """Скрытые категории каталога (specs/v2 В9), по порядку."""
+    return [
+        c
+        for c in await categories_repo.list_all(session, space.id)
+        if c.is_archived and c.kind == "expense" and c.default_key in CATALOG_KEYS
+    ]
+
+
+async def enable_category(session: AsyncSession, space: Space, category_id: int) -> Category:
+    category = await categories_repo.get(session, space.id, category_id)
+    if category is None:
+        raise SettingsInputError("category_missing")
+    if category.is_archived:
+        await categories_repo.update_fields(
+            session, space.id, category.id, is_archived=False, suggest_declined_at=None
+        )
+        await session.refresh(category)
+    return category
+
+
+async def take_suggestion(
+    session: AsyncSession, space: Space, name: str, now: datetime
+) -> Category | None:
+    """Можно ли сейчас предложить включить категорию каталога name: её не отклоняли, и в
+    спейсе не предлагали сутки. Да — отмечает время предложения и возвращает категорию."""
+    category = next((c for c in await catalog_hidden(session, space) if c.name == name), None)
+    if category is None or category.suggest_declined_at is not None:
+        return None
+    if (
+        space.category_suggested_at is not None
+        and now - space.category_suggested_at < SUGGEST_INTERVAL
+    ):
+        return None
+    await spaces_repo.update_space(session, space.id, category_suggested_at=now)
+    space.category_suggested_at = now
+    return category
+
+
+async def decline_suggestion(
+    session: AsyncSession, space: Space, category_id: int, now: datetime
+) -> None:
+    await categories_repo.update_fields(session, space.id, category_id, suggest_declined_at=now)
 
 
 async def rename_category(
@@ -353,7 +499,7 @@ async def set_language(session: AsyncSession, space: Space, language: str) -> La
             kept.append(category.name)
             continue
         await categories_repo.update_fields(session, space.id, category.id, name=name)
-        renamed += 1
+        renamed += not category.is_archived  # скрытые категории каталога не считаем
     if kept:
         log.warning("categories not translated", extra={"space_id": space.id, "count": len(kept)})
     return LanguageChange(renamed, kept)

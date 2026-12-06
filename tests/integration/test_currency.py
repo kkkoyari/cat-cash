@@ -233,4 +233,5 @@ async def test_onboarding_rejects_unknown_custom_currency(env):
     await env.feed(env.upd.message(HUMAN, "QQQ"))
     assert env.sent[-1] == "Не знаю валюту QQQ"
     await env.feed(env.upd.message(HUMAN, "gel"))
-    assert texts.currency_chosen("GEL") in env.sent
+    assert env.sent[-1].startswith(texts.onboarding_confirm("GEL", "", "")[:40])
+    assert "Валюта: GEL" in env.sent[-1]

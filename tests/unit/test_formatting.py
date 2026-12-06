@@ -58,7 +58,7 @@ def test_foreign_expense_card_shows_base_amount():
     assert card.splitlines()[1] == f"   ≈ 1{NBSP}650 RUB"
 
 
-def test_income_card_with_extra_balance_and_editor():
+def test_income_card_with_balance_and_editor():
     card = formatting.transaction_card(
         tx(type="INCOME", original_amount=Decimal("50000"), note="зарплата"),
         RU,
@@ -67,11 +67,41 @@ def test_income_card_with_extra_balance_and_editor():
         base_currency="RUB",
         local_day=TODAY,
         today=TODAY,
-        extra_balance=Decimal("98000"),
+        balance=Decimal("98000"),
         editor="Вика",
     )
     assert card.splitlines() == [
         f"💰 Доход 50{NBSP}000 RUB · 💼 Зарплата · «зарплата» — Герман",
-        f"   Экстра-баланс: 98{NBSP}000 RUB",
+        f"   Баланс: 98{NBSP}000 RUB",
         "✏ изменил(а) Вика",
+    ]
+
+
+def test_expense_card_shows_category_budget_left():
+    """specs/v2.md, В11: остаток бюджета категории прямо в карточке."""
+    groceries = Category(emoji="🛒", name="Продукты")
+    common = dict(category=groceries, author="Герман", base_currency="RUB",
+                  local_day=TODAY, today=TODAY)  # fmt: skip
+    left = formatting.transaction_card(
+        tx(), RU, **common, category_status=(Decimal(42000), Decimal(33200))
+    )
+    assert left.splitlines()[1] == f"   🛒 Продукты: осталось 8{NBSP}800 из 42{NBSP}000"
+    over = formatting.transaction_card(
+        tx(), RU, **common, category_status=(Decimal(42000), Decimal(43200))
+    )
+    assert over.splitlines()[1] == f"   🛒 Продукты: перерасход 1{NBSP}200 (бюджет 42{NBSP}000)"
+    no_budget = formatting.transaction_card(
+        tx(), RU, **common, category_status=(Decimal(0), Decimal(500))
+    )
+    assert len(no_budget.splitlines()) == 1
+
+
+def test_adjustment_card():
+    tx = Transaction(type="ADJUSTMENT", direction="out", base_amount=Decimal("6000"))
+    card = formatting.adjustment_card(
+        tx, RU, author="Герман", balance=Decimal("140000"), base_currency="RUB"
+    )
+    assert card.splitlines() == [
+        f"⚖ Баланс поправлен: −6{NBSP}000 RUB — Герман",
+        f"   Баланс: 140{NBSP}000 RUB",
     ]

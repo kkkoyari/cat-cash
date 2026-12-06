@@ -1,4 +1,4 @@
-"""/start и онбординг личного спейса: валюта → часовой пояс → подсказка (SPEC 8.2)."""
+"""/start и онбординг личного спейса: «Всё верно?» → просьба о первой трате (SPEC 8.2, v2 В2)."""
 
 import logging
 from datetime import UTC, datetime, timedelta
@@ -9,7 +9,7 @@ from aiogram.filters import CommandStart, Filter
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.bot import keyboards, menu
+from catcash.bot import keyboards, menu, sending
 from catcash.bot.callback_data import OnboardingCb
 from catcash.bot.filters import CURRENCY_RE, PendingInputFilter
 from catcash.bot.middlewares import defaults_from
@@ -17,7 +17,7 @@ from catcash.config import Settings
 from catcash.db.models import Space, User
 from catcash.i18n import Texts
 from catcash.repositories import pending_inputs
-from catcash.services import currency, spaces, timeutil
+from catcash.services import currency, events, spaces, timeutil
 
 log = logging.getLogger(__name__)
 
@@ -38,24 +38,53 @@ async def _start_onboarding(
     )
     if created:
         log.info("personal space created", extra={"space_id": space.id, "user_id": user.id})
-    await message.answer(t.ASK_CURRENCY, reply_markup=keyboards.onboarding_currency(t))
+    await message.answer(confirm_text(space, t), reply_markup=keyboards.onboarding_confirm(t))
 
 
-async def _ask_timezone(bot: Bot, chat_id: int, tz: str, t: Texts) -> None:
-    await bot.send_message(
-        chat_id,
-        t.ask_timezone(tz, timeutil.utc_offset_label(tz)),
-        reply_markup=keyboards.onboarding_timezone(tz, t),
-    )
-    await bot.send_message(
-        chat_id, t.SEND_LOCATION_HINT, reply_markup=keyboards.request_location(t)
-    )
+def confirm_text(space: Space, t: Texts) -> str:
+    """Экран «Всё верно?»: угаданные валюта и пояс (specs/v2.md, В2; группа — В22)."""
+    offset = timeutil.utc_offset_label(space.timezone)
+    if space.type == "family":
+        return t.group_confirm(space.base_currency, space.timezone, offset)
+    return t.onboarding_confirm(space.base_currency, space.timezone, offset)
 
 
-async def _finish(bot: Bot, session: AsyncSession, user: User, chat_id: int, t: Texts) -> None:
-    """Конец онбординга: подсказка; убираем кнопку геопозиции."""
-    markup = await menu.remove_keyboard(session, user)
-    await bot.send_message(chat_id, t.ONBOARDING_DONE, reply_markup=markup)
+def _is_group(query: CallbackQuery) -> bool:
+    return isinstance(query.message, Message) and query.message.chat.type != "private"
+
+
+async def _show_confirm(query: CallbackQuery, space: Space, t: Texts) -> None:
+    """Вернуться к экрану «Всё верно?» в том же сообщении."""
+    if isinstance(query.message, Message):
+        await query.message.edit_text(
+            confirm_text(space, t), reply_markup=keyboards.onboarding_confirm(t)
+        )
+
+
+async def on_confirm(
+    query: CallbackQuery,
+    session: AsyncSession,
+    user: User,
+    space: Space | None,
+    bot: Bot,
+    t: Texts,
+) -> None:
+    """«Всё верно»: онбординг закончен, просим записать первую трату."""
+    await query.answer()
+    if space is None:
+        return
+    if isinstance(query.message, Message):
+        offset = timeutil.utc_offset_label(space.timezone)
+        await query.message.edit_text(
+            t.onboarding_summary(space.base_currency, space.timezone, offset)
+        )
+    await events.track(session, "onboarding_done", user_id=user.id, space_id=space.id)
+    if space.type == "family":  # группа (specs/v2 В22): просьба о первой трате — в чат группы
+        assert isinstance(query.message, Message)
+        await sending.send(bot, space, query.message.chat.id, t.GROUP_DONE)
+        return
+    markup = await menu.remove_keyboard(session, user)  # и кнопку геопозиции, если была
+    await bot.send_message(query.from_user.id, t.ONBOARDING_DONE, reply_markup=markup)
 
 
 async def cmd_start(
@@ -64,7 +93,6 @@ async def cmd_start(
     user: User,
     space: Space | None,
     settings: Settings,
-    bot: Bot,
     t: Texts,
 ) -> None:
     if space is not None:
@@ -73,12 +101,18 @@ async def cmd_start(
     await _start_onboarding(message, session, user, settings, t)
 
 
+async def on_currency_menu(query: CallbackQuery, t: Texts) -> None:
+    await query.answer()
+    if isinstance(query.message, Message):
+        await query.message.edit_text(t.ASK_CURRENCY, reply_markup=keyboards.onboarding_currency(t))
+
+
 async def on_currency(
     query: CallbackQuery,
     callback_data: OnboardingCb,
     session: AsyncSession,
+    user: User,
     space: Space | None,
-    bot: Bot,
     t: Texts,
 ) -> None:
     if space is None or not CURRENCY_RE.match(callback_data.value):
@@ -88,9 +122,11 @@ async def on_currency(
         await query.answer(t.CURRENCY_LOCKED, show_alert=True)
         return
     await query.answer()
-    if isinstance(query.message, Message):
-        await query.message.edit_text(t.currency_chosen(space.base_currency))
-    await _ask_timezone(bot, query.from_user.id, space.timezone, t)
+    await events.track(
+        session, "onboarding_currency", user_id=user.id,
+        space_id=space.id, currency=space.base_currency, custom=False,
+    )  # fmt: skip
+    await _show_confirm(query, space, t)
 
 
 async def on_currency_other(
@@ -104,17 +140,27 @@ async def on_currency_other(
     await query.answer()
     if space is None:
         return
+    if _is_group(query):  # в группе — ответом на вопрос, чтобы не перехватить траты (В22)
+        assert isinstance(query.message, Message)
+        chat_id = query.message.chat.id
+        prompt = await sending.send(
+            bot, space, chat_id, t.ASK_CURRENCY_CODE, reply_markup=keyboards.force_reply("KZT")
+        )
+        payload = {"flow": "onboarding", "prompt_message_id": prompt.message_id}
+    else:
+        chat_id = query.from_user.id
+        await bot.send_message(
+            chat_id, t.ASK_CURRENCY_CODE, reply_markup=keyboards.force_reply("KZT")
+        )
+        payload = {"flow": "onboarding"}
     await pending_inputs.put(
         session,
         user_id=user.id,
-        chat_id=query.from_user.id,
+        chat_id=chat_id,
         space_id=space.id,
         kind=PENDING_CURRENCY,
-        payload={"flow": "onboarding"},
+        payload=payload,
         expires_at=datetime.now(UTC) + PENDING_TTL,
-    )
-    await bot.send_message(
-        query.from_user.id, t.ASK_CURRENCY_CODE, reply_markup=keyboards.force_reply("KZT")
     )
 
 
@@ -138,14 +184,22 @@ async def on_currency_code(
     if not await spaces.set_onboarding_currency(session, space, code):
         await message.answer(t.CURRENCY_LOCKED)
         return
-    await message.answer(t.currency_chosen(space.base_currency))
-    await _ask_timezone(bot, message.chat.id, space.timezone, t)
+    await events.track(
+        session, "onboarding_currency", user_id=user.id, space_id=space.id,
+        currency=space.base_currency, custom=True,
+    )  # fmt: skip
+    await message.answer(confirm_text(space, t), reply_markup=keyboards.onboarding_confirm(t))
 
 
-async def on_timezone_list(query: CallbackQuery, t: Texts) -> None:
+async def on_timezone_list(query: CallbackQuery, bot: Bot, t: Texts) -> None:
     await query.answer()
     if isinstance(query.message, Message):
         await query.message.edit_text(t.CHOOSE_TIMEZONE, reply_markup=keyboards.timezone_list())
+    if _is_group(query):  # геопозицию Telegram даёт запросить только в личке
+        return
+    await bot.send_message(
+        query.from_user.id, t.SEND_LOCATION_HINT, reply_markup=keyboards.request_location(t)
+    )
 
 
 async def on_timezone(
@@ -161,11 +215,15 @@ async def on_timezone(
     if space is None or not timeutil.is_valid_timezone(tz):
         await query.answer()
         return
-    await spaces.set_timezone(session, user, space, tz, datetime.now(UTC))
+    if space.type == "family":
+        await spaces.set_space_timezone(session, space, user, tz, datetime.now(UTC))
+    else:
+        await spaces.set_timezone(session, user, space, tz, datetime.now(UTC))
     await query.answer()
-    if isinstance(query.message, Message):
-        await query.message.edit_text(t.timezone_chosen(tz, timeutil.utc_offset_label(tz)))
-    await _finish(bot, session, user, query.from_user.id, t)
+    await events.track(
+        session, "onboarding_timezone", user_id=user.id, space_id=space.id, via="button"
+    )
+    await _show_confirm(query, space, t)
 
 
 async def on_location(
@@ -183,8 +241,10 @@ async def on_location(
         await message.answer(t.LOCATION_UNKNOWN, reply_markup=keyboards.timezone_list())
         return
     await spaces.set_timezone(session, user, space, tz, datetime.now(UTC))
-    await message.answer(t.timezone_chosen(tz, timeutil.utc_offset_label(tz)))
-    await _finish(bot, session, user, message.chat.id, t)  # меню заменит кнопку геопозиции
+    await events.track(
+        session, "onboarding_timezone", user_id=user.id, space_id=space.id, via="location"
+    )
+    await message.answer(confirm_text(space, t), reply_markup=keyboards.onboarding_confirm(t))
 
 
 async def onboarding_fallback(
@@ -196,16 +256,29 @@ async def onboarding_fallback(
 
 def create_router() -> Router:
     router = Router(name="start")
-    router.message.filter(F.chat.type == "private")
-    router.callback_query.filter(F.message.chat.type == "private")
-    router.message.register(cmd_start, CommandStart())
+    private = F.chat.type == "private"
+    # кнопки «Всё верно?» — и в личке, и в группе (specs/v2 В22); сообщения — только в личке,
+    # кроме ответа на вопрос о своей валюте в группе
+    router.message.register(cmd_start, private, CommandStart())
+    router.callback_query.register(on_confirm, OnboardingCb.filter(F.action == "ok"))
+    router.callback_query.register(on_currency_menu, OnboardingCb.filter(F.action == "cur_menu"))
     router.callback_query.register(on_currency, OnboardingCb.filter(F.action == "cur"))
     router.callback_query.register(on_currency_other, OnboardingCb.filter(F.action == "cur_other"))
     router.message.register(
-        on_currency_code, F.text, ~F.text.startswith("/"), PendingInputFilter(PENDING_CURRENCY)
+        on_currency_code,
+        private,
+        F.text,
+        ~F.text.startswith("/"),
+        PendingInputFilter(PENDING_CURRENCY),
+    )
+    router.message.register(
+        on_currency_code,
+        F.chat.type != "private",
+        F.text,
+        PendingInputFilter(PENDING_CURRENCY, reply_to_prompt=True),
     )
     router.callback_query.register(on_timezone_list, OnboardingCb.filter(F.action == "tz_list"))
     router.callback_query.register(on_timezone, OnboardingCb.filter(F.action == "tz"))
-    router.message.register(on_location, F.location)
-    router.message.register(onboarding_fallback, NoSpace(), ~F.text.startswith("/"))
+    router.message.register(on_location, private, F.location)
+    router.message.register(onboarding_fallback, private, NoSpace(), ~F.text.startswith("/"))
     return router

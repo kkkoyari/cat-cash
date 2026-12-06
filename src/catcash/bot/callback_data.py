@@ -2,18 +2,22 @@ from aiogram.filters.callback_data import CallbackData
 
 
 class OnboardingCb(CallbackData, prefix="ob"):
-    """action: cur (value=код), cur_other, tz (value=IANA), tz_list."""
+    """action: ok, cur_menu, cur (value=код), cur_other, tz_list, tz (value=IANA)."""
 
     action: str
     value: str = ""
 
 
 class TxCb(CallbackData, prefix="tx"):
-    """action: edit, cat (category_id), cancel, del — кнопки карточки транзакции (SPEC 8.6)."""
+    """Кнопки карточки (SPEC 8.6, specs/v2 В7): edit — меню правки, cancel — назад к карточке,
+    del; types / settype (value=intent); cats / cat (category_id) / newcat; amount;
+    curs / setcur (value=код) / curother; enable / nosuggest (category_id) — предложение
+    включить категорию каталога (В9)."""
 
     action: str
     id: int
     category_id: int = 0
+    value: str = ""
 
 
 class SettingsCb(CallbackData, prefix="st"):
@@ -47,3 +51,25 @@ class LangCb(CallbackData, prefix="lg"):
 
     code: str
     onboarding: bool = False
+
+
+class BudgetSuggestCb(CallbackData, prefix="bs"):
+    """Бюджет по тратам (specs/v2 В12). action: save, edit, no."""
+
+    action: str
+
+
+class BalanceCb(CallbackData, prefix="bl"):
+    """Сверка баланса (specs/v2.md В19). action: income, expense, adjust, cancel;
+    target — сколько денег на самом деле, в базовой валюте."""
+
+    action: str
+    target: str
+
+
+class ClarifyCb(CallbackData, prefix="cl"):
+    """Кнопка-ответ на переспрос (specs/v2.md, В10). kind: type (value=expense/income),
+    category (value=category_id). Сам переспрос — сообщение с кнопкой."""
+
+    kind: str
+    value: str

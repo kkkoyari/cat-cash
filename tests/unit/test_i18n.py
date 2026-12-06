@@ -9,7 +9,12 @@ import pytest
 from catcash import i18n
 from catcash.bot import formatting
 from catcash.i18n import en, ru
-from catcash.services.spaces import DEFAULT_CATEGORIES, DEFAULT_INCOME_CATEGORIES
+from catcash.services.spaces import (
+    CATALOG_CATEGORIES,
+    DEFAULT_CATEGORIES,
+    DEFAULT_INCOME_CATEGORIES,
+    DEFAULT_SAVINGS_CATEGORIES,
+)
 
 
 def _public(module) -> dict[str, object]:
@@ -31,7 +36,11 @@ def test_same_names_and_signatures():
 
 
 def test_category_names_cover_starter_keys():
-    keys = {key for key, _, _ in DEFAULT_CATEGORIES + DEFAULT_INCOME_CATEGORIES}
+    starters = (
+        DEFAULT_CATEGORIES + DEFAULT_INCOME_CATEGORIES + DEFAULT_SAVINGS_CATEGORIES
+        + CATALOG_CATEGORIES
+    )  # fmt: skip
+    keys = {key for key, _, _ in starters}
     for t in i18n.all_texts():
         assert set(t.CATEGORY_NAMES) == keys
         names = [name.lower() for name in t.CATEGORY_NAMES.values()]

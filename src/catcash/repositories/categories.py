@@ -19,6 +19,7 @@ async def create_many(
     items: list[NewCategory],
     kind: str = "expense",
     first_order: int = 0,
+    archived: bool = False,
 ) -> None:
     """items — в порядке сортировки."""
     if not items:
@@ -32,6 +33,7 @@ async def create_many(
             "default_key": item.default_key,
             "kind": kind,
             "sort_order": first_order + index,
+            "is_archived": archived,
         }
         for index, item in enumerate(items)
     ]

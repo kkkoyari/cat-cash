@@ -34,6 +34,13 @@ def create_scheduler(
         kwargs={"bot": bot, "sessionmaker": sessionmaker},
     )
     scheduler.add_job(
+        jobs.daily_reminder,
+        "cron",
+        minute="*/15",
+        id="daily_reminder",
+        kwargs={"bot": bot, "sessionmaker": sessionmaker},
+    )
+    scheduler.add_job(
         jobs.weekly_report,
         "cron",
         minute=0,

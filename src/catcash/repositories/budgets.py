@@ -12,7 +12,6 @@ from catcash.db.models import (
     BudgetDefault,
     BudgetLimit,
     BudgetPeriod,
-    Transaction,
 )
 
 
@@ -61,6 +60,10 @@ async def copy_defaults_to_limits(session: AsyncSession, space_id: int, period_i
         )
 
 
+async def delete_limits(session: AsyncSession, period_id: int) -> None:
+    await session.execute(delete(BudgetLimit).where(BudgetLimit.budget_period_id == period_id))
+
+
 async def list_limits(session: AsyncSession, space_id: int, period_id: int) -> list[BudgetLimit]:
     stmt = (
         select(BudgetLimit)
@@ -90,43 +93,6 @@ async def find_period_covering(
         BudgetPeriod.period_end > moment,
     )
     return (await session.execute(stmt)).scalars().first()
-
-
-async def closed_leftover_and_allocations(session: AsyncSession, space_id: int) -> tuple[Any, Any]:
-    """(Σ leftover закрытых периодов, Σ добавок по всем периодам) — формулы SPEC 6.1."""
-    limits = (
-        select(func.coalesce(func.sum(BudgetLimit.amount), 0))
-        .where(BudgetLimit.budget_period_id == BudgetPeriod.id)
-        .scalar_subquery()
-    )
-    allocated = (
-        select(func.coalesce(func.sum(BudgetAllocation.base_amount), 0))
-        .where(
-            BudgetAllocation.budget_period_id == BudgetPeriod.id,
-            BudgetAllocation.deleted_at.is_(None),
-        )
-        .scalar_subquery()
-    )
-    spent = (
-        select(func.coalesce(func.sum(Transaction.base_amount), 0))
-        .where(
-            Transaction.space_id == BudgetPeriod.space_id,
-            Transaction.type == "EXPENSE",
-            Transaction.deleted_at.is_(None),
-            Transaction.spent_at >= BudgetPeriod.period_start,
-            Transaction.spent_at < BudgetPeriod.period_end,
-        )
-        .scalar_subquery()
-    )
-    leftover_stmt = select(func.coalesce(func.sum(limits + allocated - spent), 0)).where(
-        BudgetPeriod.space_id == space_id, BudgetPeriod.status == "closed"
-    )
-    allocated_stmt = select(func.coalesce(func.sum(BudgetAllocation.base_amount), 0)).where(
-        BudgetAllocation.space_id == space_id, BudgetAllocation.deleted_at.is_(None)
-    )
-    leftover = (await session.execute(leftover_stmt)).scalar_one()
-    allocated_total = (await session.execute(allocated_stmt)).scalar_one()
-    return leftover, allocated_total
 
 
 async def list_allocations(session: AsyncSession, space_id: int) -> list[BudgetAllocation]:

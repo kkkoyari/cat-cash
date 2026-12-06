@@ -20,7 +20,6 @@ from catcash.config import Settings
 from catcash.db.models import AlertRule, BudgetPeriod, Category, Space
 from catcash.i18n import ru as texts
 from catcash.llm.schemas import ParsedMessage
-from catcash.repositories import budgets as budgets_repo
 from catcash.scheduler import jobs
 from catcash.services import budgets, context, records, spaces, timeutil
 from catcash.services.spaces import SpaceDefaults
@@ -254,25 +253,47 @@ async def test_settings_items(env):
     assert sorted(thresholds) == [50, 90]
 
 
-async def test_month_start_change_applies_from_next_period(session):
+async def test_month_start_change_applies_now(session):
     user = await context.upsert_user(
         session, context.TelegramUser(1, "Герман", None, "ru"), DEFAULTS
     )
     october = datetime(2026, 10, 10, 9, tzinfo=UTC)
     space, _ = await spaces.ensure_personal_space(session, user, DEFAULTS, october)
-    await spaces.set_month_start_day(session, space, 15)
-    current = await budgets_repo.get_open_period(session, space.id)
-    assert current.period_end == datetime(2026, 10, 31, 21, tzinfo=UTC)  # открытый не тронут
-
-    roll = await budgets.roll_period(session, space, datetime(2026, 10, 31, 21, 5, tzinfo=UTC))
-    # переходный период: с конца прежнего до 15-го
-    assert (roll.opened.period_start, roll.opened.period_end) == (
-        datetime(2026, 10, 31, 21, tzinfo=UTC), datetime(2026, 11, 14, 21, tzinfo=UTC),
+    await env_record(session, space, user, october)  # есть запись — начало периода не двигается
+    current = await spaces.set_month_start_day(session, space, 15, october)
+    # переходный период: начало прежнее (1 окт), конец — уже 15 окт (specs/v2 В3)
+    assert (current.period_start, current.period_end) == (
+        datetime(2026, 9, 30, 21, tzinfo=UTC), datetime(2026, 10, 14, 21, tzinfo=UTC),
     )  # fmt: skip
-    roll = await budgets.roll_period(session, space, datetime(2026, 11, 14, 21, 5, tzinfo=UTC))
-    assert roll.opened.period_end == datetime(2026, 12, 14, 21, tzinfo=UTC)
+
+    roll = await budgets.roll_period(session, space, datetime(2026, 10, 14, 21, 5, tzinfo=UTC))
+    assert (roll.opened.period_start, roll.opened.period_end) == (
+        datetime(2026, 10, 14, 21, tzinfo=UTC), datetime(2026, 11, 14, 21, tzinfo=UTC),
+    )  # fmt: skip
     starts = await session.scalars(select(BudgetPeriod.period_start).order_by(BudgetPeriod.id))
-    assert len(set(starts.all())) == 3
+    assert len(set(starts.all())) == 2
+
+
+async def test_timezone_change_on_empty_space_recomputes_whole_period(session):
+    user = await context.upsert_user(
+        session, context.TelegramUser(1, "Герман", None, "ru"), DEFAULTS
+    )
+    october = datetime(2026, 10, 10, 9, tzinfo=UTC)
+    space, _ = await spaces.ensure_personal_space(session, user, DEFAULTS, october)
+    current = await spaces.set_space_timezone(session, space, user, "Asia/Tbilisi", october)
+    assert (current.period_start, current.period_end) == (
+        datetime(2026, 9, 30, 20, tzinfo=UTC), datetime(2026, 10, 31, 20, tzinfo=UTC),
+    )  # fmt: skip
+
+
+async def env_record(session, space, user, at):
+    catalog = await records.load_catalog(session, space)
+    await records.create_transaction(
+        session, space, catalog,
+        ParsedMessage(intent="expense", amount=Decimal(100), category="Продукты"),
+        author_id=user.id, raw_text="t", message_sent_at=at, source_chat_id=1,
+        source_message_id=1, inbound_message_id=None, now=at,
+    )  # fmt: skip
 
 
 async def test_weekly_report_on_monday_once(env):
@@ -287,7 +308,7 @@ async def test_weekly_report_on_monday_once(env):
     await jobs.weekly_report(env.bot, env.sessionmaker, now=at + timedelta(minutes=10))
     [text] = env.sent
     assert text.startswith("🗓 Неделя с ")
-    assert "Расходы: 700 RUB" in text and "Экстра-баланс" in text
+    assert "Расходы: 700 RUB" in text and "Баланс: " in text
 
 
 @pytest.mark.skipif(shutil.which("pg_dump") is None, reason="нет pg_dump")

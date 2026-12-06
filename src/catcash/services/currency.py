@@ -113,6 +113,25 @@ async def convert(
     return Conversion(rate, base_amount(amount, rate), on_date)
 
 
+# Валюта личного бюджета по языку Telegram — для экрана «Всё верно?» (specs/v2.md, В2)
+LANGUAGE_CURRENCIES = {
+    "ru": "RUB",
+    "uk": "UAH",
+    "be": "BYN",
+    "ka": "GEL",
+    "hy": "AMD",
+    "kk": "KZT",
+    "en": "USD",
+}
+
+
+async def guess_currency(session: AsyncSession, language_code: str | None, default: str) -> str:
+    code = LANGUAGE_CURRENCIES.get((language_code or "").split("-")[0].lower())
+    if code is None or not await is_known(session, code):
+        return default
+    return code
+
+
 async def is_known(session: AsyncSession, code: str) -> bool:
     """Валюта есть в последней загрузке курсов. Пока курсов нет — проверяем только формат."""
     supported = await supported_currencies(session)
