@@ -205,7 +205,7 @@ async def test_allocation_card_and_delete(env):
 
     assert env.sent[-1].splitlines() == [
         f"➕ 2{NBSP}000 RUB → 🛒 Продукты на {month} — Герман",
-        f"   Бюджет категории: 42{NBSP}000 RUB · Баланс: 50{NBSP}000 RUB",
+        f"Бюджет категории: 42{NBSP}000 RUB · Баланс: 50{NBSP}000 RUB",
     ]
     allocation = await env.session.scalar(select(BudgetAllocation))
     assert allocation.bot_message_id is not None
@@ -282,12 +282,15 @@ async def test_budget_command(env):
     await env.feed(env.upd.message(HUMAN, "продукты 10000"))
     await env.feed(env.upd.message(HUMAN, "/budget"))
     lines = env.sent[-1].splitlines()
-    assert lines[0].startswith("Бюджет ")
-    assert lines[0].endswith(f": 40{NBSP}000 RUB · Баланс: −10{NBSP}000 RUB")
+    assert lines[0].startswith("📊 Бюджет ")
+    assert lines[1] == f"Потрачено 10{NBSP}000 из 40{NBSP}000 RUB · 25%"
     # с третьего дня месяца к строке добавляется прогноз «📈 ~…» — от даты прогона не зависим
-    assert lines[1].startswith(f"🛒 Продукты: 40{NBSP}000 · 100% · потрачено 10{NBSP}000 (25%)")
+    assert lines[4].startswith(f"🛒 Продукты — 10{NBSP}000 из 40{NBSP}000")
+    assert lines[5] == "▓▓░░░░░░░░ 25%"
     # по плану ещё 30 000, а баланс −10 000 (specs/v2 В4)
-    assert f"⚠ Баланса не хватает на план: −40{NBSP}000 RUB" in lines
+    assert f"💰 Баланс −10{NBSP}000 RUB — на план не хватает 40{NBSP}000 RUB ⚠" in lines
+    raw = env.bot.session.of(SendMessage)[-1]
+    assert raw.parse_mode == "HTML" and "<b>Продукты</b>" in raw.text
     [[button]] = env.bot.session.last_markup().inline_keyboard
     assert button.text == texts.BTN_RECONCILE
 
@@ -311,7 +314,7 @@ async def test_period_roll_job_sends_summary_once(env, session):
 
     await jobs.period_roll(env.bot, env.sessionmaker)
     await jobs.period_roll(env.bot, env.sessionmaker)
-    summaries = [m for m in env.bot.session.of(SendMessage) if m.text.startswith("📊 Итог")]
+    summaries = [m for m in env.bot.session.of(SendMessage) if m.text.startswith("📊 <b>Итог")]
     assert len(summaries) == 1 and summaries[0].chat_id == HUMAN.id
     assert summaries[0].text.splitlines()[-1].endswith(f"30{NBSP}000 RUB (по шаблону).")
 

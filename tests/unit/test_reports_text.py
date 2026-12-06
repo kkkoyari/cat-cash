@@ -75,7 +75,7 @@ def test_query_answer_matches_spec_example():
     text = formatting.query_answer(
         answer, RU, base_currency="RUB", today=TODAY, tz="Europe/Moscow", authors={}, categories={}
     )
-    assert text == f"🚕 Транспорт («такси») за сентябрь: 8{NBSP}400 RUB, 7 записей."
+    assert text == f"🚕 Транспорт («такси») за сентябрь: <b>8{NBSP}400 RUB</b>, 7 записей."
     nothing = formatting.query_answer(
         _answer(),
         RU,
@@ -102,15 +102,16 @@ def test_query_answer_list_and_count():
         authors={1: "Вика"}, categories={2: taxi},
     )  # fmt: skip
     assert text.splitlines() == [
-        f"Расходы, Вика, за сентябрь: 2{NBSP}400 RUB, 2 записи.",
-        f"20 сен · 🚕 Транспорт · 1{NBSP}200 RUB · «такси» — Вика",
+        f"Расходы, Вика, за сентябрь: <b>2{NBSP}400 RUB</b>, 2 записи.",
+        "",
+        f"• 20 сен · 🚕 Транспорт · <b>1{NBSP}200 RUB</b> · «такси» — Вика",
         "…и ещё 1",
     ]
     count = formatting.query_answer(
         _answer(metric="count", count=3, type="INCOME"), RU, base_currency="RUB", today=TODAY,
         tz="Europe/Moscow", authors={}, categories={},
     )  # fmt: skip
-    assert count == "💰 Доходы за сентябрь: 3 записи."
+    assert count == "💰 Доходы за сентябрь: <b>3 записи</b>."
 
 
 def test_report_text():
@@ -126,14 +127,20 @@ def test_report_text():
                    (User(first_name="Вика"), Decimal(16600))],
     )  # fmt: skip
     assert formatting.report(rep, RU, base_currency="RUB", today=TODAY).splitlines() == [
-        "📊 Отчёт за сентябрь (1–30 сен)",
-        f"Доходы: 50{NBSP}000 RUB",
+        "<b>📊 Отчёт за сентябрь</b> · 1–30 сен",
+        "",
+        f"<b>Доходы: 50{NBSP}000 RUB</b>",
         f"💼 Зарплата — 50{NBSP}000 (100%)",
-        f"Расходы: 46{NBSP}600 RUB",
+        "",
+        f"<b>Расходы: 46{NBSP}600 RUB</b>",
         f"🛒 Продукты — 34{NBSP}600 (74%)",
         f"🚕 Транспорт — 12{NBSP}000 (25%)",
-        f"По участникам: Герман 30{NBSP}000 · Вика 16{NBSP}600",
-        f"Итог: +3{NBSP}400 RUB",
+        "",
+        "<b>Кто сколько потратил</b>",
+        f"👤 Герман — 30{NBSP}000",
+        f"👤 Вика — 16{NBSP}600",
+        "",
+        f"Итог: <b>+3{NBSP}400 RUB</b> ✅",
     ]
 
 

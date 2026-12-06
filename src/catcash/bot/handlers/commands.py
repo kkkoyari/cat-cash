@@ -71,7 +71,7 @@ async def cmd_budget(
     if suggestion is not None:  # шаблона нет, а трат достаточно (specs/v2 В12)
         text += "\n\n" + suggestion
         markup = keyboards.budget_suggestion(t, reconcile=True)
-    await message.answer(text, reply_markup=markup)
+    await message.answer(text, reply_markup=markup, parse_mode=formatting.HTML)
     await menu.hide_stale_keyboard(message, bot, session, user, t)
 
 
@@ -91,9 +91,11 @@ async def show_report(
         await message.answer(t.PERIOD_HELP)
         return
     rep = await reports.build_report(session, space, period)
-    text = formatting.report(rep, t, base_currency=space.base_currency, today=_today(space))
-    funds = formatting.funds_line(await records.fund_balances(session, space), t)
-    await message.answer(f"{text}\n{funds}" if funds else text)
+    text = formatting.report(
+        rep, t, base_currency=space.base_currency, today=_today(space),
+        funds=await records.fund_balances(session, space),
+    )  # fmt: skip
+    await message.answer(text, parse_mode=formatting.HTML)
 
 
 async def cmd_debts(message: Message, session: AsyncSession, space: Space | None, t: Texts) -> None:
@@ -101,7 +103,7 @@ async def cmd_debts(message: Message, session: AsyncSession, space: Space | None
     if space is None:
         await message.answer(t.NEED_START)
         return
-    await message.answer(await replies.debts_text(session, space, t))
+    await message.answer(await replies.debts_text(session, space, t), parse_mode=formatting.HTML)
 
 
 async def cmd_report(
@@ -138,7 +140,7 @@ async def cmd_last(message: Message, session: AsyncSession, space: Space | None,
         else:
             text = await cards.render_card(session, space, record)
             markup = keyboards.card_for(record, t)
-        await message.answer(text, reply_markup=markup)
+        await message.answer(text, reply_markup=markup, parse_mode=formatting.HTML)
 
 
 async def _send_family(message: Message, session: AsyncSession, family: Space, t: Texts) -> None:
@@ -147,10 +149,11 @@ async def _send_family(message: Message, session: AsyncSession, family: Space, t
     period = reports.budget_month(family, today)
     rep = await reports.build_report(session, family, period)
     await message.answer(
-        f"👨‍👩‍👧 {family.name}\n\n"
+        f"👨‍👩‍👧 {formatting.bold(formatting.esc(family.name))}\n\n"
         + await replies.budget_text(session, family, t)
         + "\n\n"
-        + formatting.report(rep, t, base_currency=family.base_currency, today=today)
+        + formatting.report(rep, t, base_currency=family.base_currency, today=today),
+        parse_mode=formatting.HTML,
     )
 
 

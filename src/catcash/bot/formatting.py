@@ -1,11 +1,34 @@
-"""Карточки, отчёты и форматирование сумм (SPEC 8.4). Язык — набор текстов t (SPEC 16)."""
+"""Карточки, отчёты и форматирование сумм (SPEC 8.4). Язык — набор текстов t (SPEC 16).
+
+Карточки, сводки, алерты и ответы на вопросы — HTML-разметка Telegram в стиле «блоки»
+(specs/v2 В15): отправляются с parse_mode=HTML, все строки пользователя экранируются (esc).
+"""
 
 from datetime import date, timedelta
 from decimal import Decimal
+from html import escape
 
 from catcash.db.models import BudgetAllocation, BudgetPeriod, Category, Transaction
 from catcash.i18n import Texts
 from catcash.services import timeutil
+
+HTML = "HTML"  # parse_mode для текстов этого модуля
+BAR_WIDTH = 10
+
+
+def esc(text: str) -> str:
+    """Строка пользователя (заметка, имя, категория) внутри HTML-текста."""
+    return escape(text, quote=False)
+
+
+def bold(html: str) -> str:
+    return f"<b>{html}</b>"
+
+
+def bar(part: Decimal, whole: Decimal, width: int = BAR_WIDTH) -> str:
+    """Полоска прогресса «▓▓▓▓▓▓▓░░░»; больше 100 % — полная."""
+    filled = min(width, round(width * part / whole)) if whole > 0 else 0
+    return "▓" * filled + "░" * (width - filled)
 
 
 def amount(value: Decimal, t: Texts) -> str:
@@ -33,9 +56,32 @@ def day(value: date, today: date, t: Texts) -> str:
 
 
 def category_label(category: Category | None) -> str:
+    """«🛒 Продукты» — простым текстом (кнопки, настройки)."""
     if category is None:
         return ""
     return f"{category.emoji} {category.name}".strip()
+
+
+def label(category: Category | None) -> str:
+    """«🛒 Продукты» для HTML-текста."""
+    return esc(category_label(category))
+
+
+def label_bold(category: Category | None) -> str:
+    """«🛒 <b>Продукты</b>» — заголовок блока категории."""
+    if category is None:
+        return ""
+    return f"{esc(category.emoji)} {bold(esc(category.name))}".strip()
+
+
+def _with_author(line: str, author: str) -> str:
+    return f"{line} — {esc(author)}"
+
+
+def _edited(lines: list[str], editor: str | None, t: Texts) -> str:
+    if editor:
+        lines.append(t.edited_by(esc(editor)))
+    return "\n".join(lines)
 
 
 def transaction_card(
@@ -51,33 +97,29 @@ def transaction_card(
     editor: str | None = None,
     category_status: tuple[Decimal, Decimal] | None = None,
 ) -> str:
-    """category_status — (бюджет, потрачено) категории в периоде траты (specs/v2 В11)."""
-    original = money(tx.original_amount, tx.original_currency, t)
-    note = f"«{tx.note}»" if tx.note else None
-    if tx.type == "EXPENSE":
-        parts = [f"✅ {original}", category_label(category), note, day(local_day, today, t)]
-    else:
-        when = day(local_day, today, t) if local_day != today else None
-        parts = [f"{t.INCOME} {original}", category_label(category), note, when]
-    lines = [" · ".join(p for p in parts if p) + f" — {author}"]
-    if tx.original_currency != base_currency:
-        lines.append(f"   ≈ {money(tx.base_amount, base_currency, t)}")
+    """Сумма жирным; вторая строка — дата и автор; остаток категории — с полоской (В11, В15).
+
+    category_status — (бюджет, потрачено) категории в периоде траты.
+    """
+    original = bold(money(tx.original_amount, tx.original_currency.strip(), t))
+    note = f"«{esc(tx.note)}»" if tx.note else None
+    head = f"✅ {original}" if tx.type == "EXPENSE" else f"{t.INCOME} {original}"
+    lines = [" · ".join(p for p in (head, label(category), note) if p)]
+    if tx.original_currency.strip() != base_currency:
+        lines.append(f"≈ {money(tx.base_amount, base_currency, t)}")
+    lines.append(_with_author(day(local_day, today, t), author))
     if tx.type == "INCOME" and balance is not None:
-        lines.append(f"   {t.BALANCE}: {money(balance, base_currency, t)}")
+        lines.append(f"{t.BALANCE}: {bold(money(balance, base_currency, t))}")
     if tx.type == "EXPENSE" and category_status is not None and category_status[0] > 0:
         budget, spent = category_status
-        label = category_label(category)
         if spent <= budget:
-            lines.append(
-                "   " + t.category_left(label, amount(budget - spent, t), amount(budget, t))
-            )
+            status = t.category_left(label(category), bold(amount(budget - spent, t)),
+                                     amount(budget, t))  # fmt: skip
         else:
-            lines.append(
-                "   " + t.category_over(label, amount(spent - budget, t), amount(budget, t))
-            )
-    if editor:
-        lines.append(t.edited_by(editor))
-    return "\n".join(lines)
+            status = t.category_over(label(category), bold(amount(spent - budget, t)),
+                                     amount(budget, t)) + " ⚠"  # fmt: skip
+        lines += [status, bar(spent, budget)]
+    return _edited(lines, editor, t)
 
 
 def adjustment_card(
@@ -85,8 +127,11 @@ def adjustment_card(
 ) -> str:
     """«⚖ Баланс поправлен: +6 000 RUB — Герман» и текущий баланс (specs/v2 В19)."""
     sign = "+" if tx.direction == "in" else "−"
-    change = sign + money(tx.base_amount, base_currency, t)
-    return f"{t.adjusted(change)} — {author}\n   {t.BALANCE}: {money(balance, base_currency, t)}"
+    change = bold(sign + money(tx.base_amount, base_currency, t))
+    return (
+        _with_author(t.adjusted(change), author)
+        + f"\n{t.BALANCE}: {bold(money(balance, base_currency, t))}"
+    )
 
 
 def saving_card(
@@ -102,19 +147,20 @@ def saving_card(
     editor: str | None = None,
 ) -> str:
     """«🏦 10 000 RUB → 🛟 Подушка безопасности — Герман» + остаток фонда и баланс (В5)."""
-    original = money(tx.original_amount, tx.original_currency, t)
-    label = category_label(category)
-    head = t.saving_out(original, label) if tx.direction == "out" else t.saving_in(original, label)
-    lines = [f"{head} — {author}"]
-    if tx.original_currency != base_currency:
-        lines.append(f"   ≈ {money(tx.base_amount, base_currency, t)}")
+    original = bold(money(tx.original_amount, tx.original_currency.strip(), t))
+    fund_label = label(category)
+    head = (
+        t.saving_out(original, fund_label)
+        if tx.direction == "out"
+        else t.saving_in(original, fund_label)
+    )
+    lines = [_with_author(head, author)]
+    if tx.original_currency.strip() != base_currency:
+        lines.append(f"≈ {money(tx.base_amount, base_currency, t)}")
     if interest is not None:
-        lines.append("   " + t.saving_interest(money(interest[0], base_currency, t),
-                                               category_label(interest[1])))  # fmt: skip
-    lines.append("   " + t.fund_line(amount(fund, t), money(balance, base_currency, t)))
-    if editor:
-        lines.append(t.edited_by(editor))
-    return "\n".join(lines)
+        lines.append(t.saving_interest(money(interest[0], base_currency, t), label(interest[1])))
+    lines.append(t.fund_line(bold(amount(fund, t)), money(balance, base_currency, t)))
+    return _edited(lines, editor, t)
 
 
 def transfer_card(
@@ -130,17 +176,14 @@ def transfer_card(
     editor: str | None = None,
 ) -> str:
     """«🔁 200 USD: 🏦 Накопления → 🛟 Подушка — Ri» + остатки обоих фондов (specs/v2 В21)."""
-    original = money(tx.original_amount, tx.original_currency, t)
-    lines = [f"{t.transfer(original, category_label(source), category_label(target))} — {author}"]
+    original = bold(money(tx.original_amount, tx.original_currency.strip(), t))
+    lines = [_with_author(t.transfer(original, label(source), label(target)), author)]
     if tx.original_currency.strip() != base_currency:
-        lines.append(f"   ≈ {money(tx.base_amount, base_currency, t)}")
+        lines.append(f"≈ {money(tx.base_amount, base_currency, t)}")
     lines.append(
-        f"   {category_label(source)} {amount(source_fund, t)}"
-        f" · {category_label(target)} {amount(target_fund, t)}"
+        f"{label(source)} {amount(source_fund, t)} · {label(target)} {amount(target_fund, t)}"
     )
-    if editor:
-        lines.append(t.edited_by(editor))
-    return "\n".join(lines)
+    return _edited(lines, editor, t)
 
 
 def debt_card(
@@ -153,55 +196,59 @@ def debt_card(
     editor: str | None = None,
 ) -> str:
     """Текст по долгу до записи: дали / вернули мне / взяли / вернули сами (В6)."""
-    original = money(tx.original_amount, tx.original_currency, t)
-    name = tx.counterparty or "?"
+    code = tx.original_currency.strip()
+    original = bold(money(tx.original_amount, code, t))
+    name = esc(tx.counterparty or "?")
     if tx.direction == "out":
         head = t.debt_repaid_by_me(original) if owed_before < 0 else t.debt_lent(original)
     else:
         head = t.debt_repaid_to_me(original) if owed_before > 0 else t.debt_borrowed(original)
-    lines = [
-        f"{head} · {name} — {author}",
-        "   " + debt_status(name, owed_after, tx.original_currency, t),
-    ]
-    if editor:
-        lines.append(t.edited_by(editor))
-    return "\n".join(lines)
+    lines = [_with_author(f"{head} · {name}", author), debt_status(name, owed_after, code, t)]
+    return _edited(lines, editor, t)
 
 
 def debt_status(name: str, owed: Decimal, code: str, t: Texts) -> str:
+    """name — уже экранировано."""
     if owed > 0:
-        return t.owes_you(name, money(owed, code, t))
+        return t.owes_you(name, bold(money(owed, code, t)))
     if owed < 0:
-        return t.you_owe(name, money(-owed, code, t))
+        return t.you_owe(name, bold(money(-owed, code, t)))
     return t.settled(name)
 
 
 def debts_text(items: list, t: Texts) -> str:
     """/debts и вопрос «кто мне должен?» (В6). items — repositories.transactions.Debt."""
-    mine = [f"{d.counterparty} {money(d.owed, d.currency, t)}" for d in items if d.owed > 0]
-    theirs = [f"{d.counterparty} {money(-d.owed, d.currency, t)}" for d in items if d.owed < 0]
+    mine = [f"{esc(d.counterparty)} — {bold(money(d.owed, d.currency, t))}"
+            for d in items if d.owed > 0]  # fmt: skip
+    theirs = [f"{esc(d.counterparty)} — {bold(money(-d.owed, d.currency, t))}"
+              for d in items if d.owed < 0]  # fmt: skip
     if not mine and not theirs:
         return t.NO_DEBTS
-    lines = []
+    blocks = []
     if mine:
-        lines.append(t.owed_to_you(", ".join(mine)))
+        blocks.append("\n".join([f"🤝 {bold(t.OWED_TO_YOU)}", *mine]))
     if theirs:
-        lines.append(t.you_owe_list(", ".join(theirs)))
-    return "\n".join(lines)
+        blocks.append("\n".join([f"🤝 {bold(t.YOU_OWE)}", *theirs]))
+    return "\n\n".join(blocks)
+
+
+def _balance_line(
+    balance: Decimal, planned_left: Decimal | None, t: Texts, base_currency: str
+) -> str:
+    """«💰 Баланс 96 000 RUB — план покрыт ✅»; без бюджета — просто баланс."""
+    value = bold(money(balance, base_currency, t))
+    if planned_left is None:
+        return t.balance_answer(value)
+    if balance >= planned_left:
+        return t.balance_covered(value)
+    return t.balance_short(value, money(planned_left - balance, base_currency, t))
 
 
 def balance_answer(
     balance: Decimal, planned_left: Decimal | None, t: Texts, *, base_currency: str
 ) -> str:
     """«какой у меня баланс?» (specs/v2 В20): баланс и, если есть бюджет, покрытие плана."""
-    lines = [t.balance_answer(money(balance, base_currency, t))]
-    if planned_left is not None:
-        cover = balance - planned_left
-        if cover >= 0:
-            lines.append(t.coverage_ok(money(planned_left, base_currency, t)))
-        else:
-            lines.append(t.coverage_short(money(-cover, base_currency, t)))
-    return "\n".join(lines)
+    return _balance_line(balance, planned_left, t, base_currency)
 
 
 def savings_answer(funds: list[tuple[Category, Decimal]], t: Texts, *, base_currency: str) -> str:
@@ -209,16 +256,18 @@ def savings_answer(funds: list[tuple[Category, Decimal]], t: Texts, *, base_curr
     if not funds:
         return t.NO_SAVINGS
     total = sum((value for _, value in funds), Decimal(0))
-    lines = [t.savings_total(money(total, base_currency, t))]
-    lines += [f"{category_label(c)} — {amount(value, t)}" for c, value in funds]
+    lines = [t.savings_head(bold(money(total, base_currency, t)))]
+    lines += [f"{label(c)} — {amount(value, t)}" for c, value in funds]
     return "\n".join(lines)
 
 
-def funds_line(funds: list[tuple[Category, Decimal]], t: Texts) -> str | None:
-    """«Накопления: 🛟 Подушка 120 000 · 📈 Инвестиции 45 000» (В5); None — фондов нет."""
+def funds_block(funds: list[tuple[Category, Decimal]], t: Texts, base_currency: str) -> str | None:
+    """«🏦 Накопления 165 000 RUB» и фонды строкой ниже (В5, В15); None — фондов нет."""
     if not funds:
         return None
-    return t.funds(" · ".join(f"{category_label(c)} {amount(v, t)}" for c, v in funds))
+    total = sum((value for _, value in funds), Decimal(0))
+    items = " · ".join(f"{label(c)} {amount(v, t)}" for c, v in funds)
+    return f"{t.savings_head(bold(money(total, base_currency, t)))}\n{items}"
 
 
 # --- периоды и бюджет (SPEC 8.5, 8.7, 8.9, 10) ---
@@ -251,13 +300,13 @@ def allocation_card(
 ) -> str:
     """shortfall — на сколько оставшийся план открытого периода больше баланса (specs/v2 В4)."""
     currency = allocation.original_currency.strip()
-    original = money(allocation.original_amount, currency, t)
-    lines = [t.allocation_head(original, category_label(category), month, author)]
+    original = bold(money(allocation.original_amount, currency, t))
+    lines = [t.allocation_head(original, label(category), month, esc(author))]
     if currency != base_currency:
-        lines.append(f"   ≈ {money(allocation.base_amount, base_currency, t)}")
+        lines.append(f"≈ {money(allocation.base_amount, base_currency, t)}")
     lines.append(
         t.allocation_budget(
-            money(category_budget, base_currency, t), money(balance, base_currency, t)
+            bold(money(category_budget, base_currency, t)), money(balance, base_currency, t)
         )
     )
     if shortfall > 0:
@@ -278,15 +327,18 @@ def alert(
     base_currency: str,
     forecast: Decimal | None = None,
 ) -> str:
-    label, limit = category_label(category), money(budget, base_currency, t)
+    """Алерт 80/100 % или по темпу (SPEC 8.7, 14.1) — с полоской категории."""
+    name, limit = label_bold(category), money(budget, base_currency, t)
     if forecast is not None:
-        head = t.pace_alert(label, amount(round_hundreds(forecast), t), limit)
+        head = t.pace_alert(name, amount(round_hundreds(forecast), t), limit)
+        progress = bar(forecast, budget)
     else:
-        head = t.limit_alert(label, amount(spent, t), limit, pct, threshold >= 100)
+        head = t.limit_alert(name, amount(spent, t), limit, pct, threshold >= 100)
+        progress = bar(spent, budget)
     hint = t.alert_hint(
-        amount(suggestion, t), category.name.lower(), money(balance, base_currency, t)
+        amount(suggestion, t), esc(category.name.lower()), money(balance, base_currency, t)
     )
-    return f"{head}\n{hint}"
+    return f"{head}\n{progress}\n{hint}"
 
 
 def _pct(part: Decimal, whole: Decimal) -> int:
@@ -297,6 +349,11 @@ def round_hundreds(value: Decimal) -> Decimal:
     return (value / 100).quantize(Decimal(1)) * 100
 
 
+def _header(icon: str, title: str, period: str) -> str:
+    """«📊 <b>Бюджет декабря</b> · 1–31 дек»."""
+    return f"{icon} {bold(esc(title))} · {period}"
+
+
 def budget_report(
     summary,
     t: Texts,
@@ -305,56 +362,59 @@ def budget_report(
     base_currency: str,
     balance: Decimal,
     forecast_factor: Decimal | None = None,
+    funds: list[tuple[Category, Decimal]] | None = None,
 ) -> str:
-    """/budget (SPEC 8.9, прогноз — 14.1). summary — services.budgets.PeriodSummary."""
+    """/budget (SPEC 8.9, прогноз — 14.1, стиль — specs/v2 В15).
+
+    summary — services.budgets.PeriodSummary. Блоки: итог с полоской, категории (по две
+    строки), без лимита, баланс/накопления/прогноз.
+    """
     month = period_month(summary.period, tz)
-    period = period_range(summary.period, tz, t)
+    header = _header("📊", t.budget_title(month), period_range(summary.period, tz, t))
     total = summary.budget_total
-    lines: list[str] = []
+    blocks: list[list[str]] = []
     if total > 0:
-        lines.append(
-            t.budget_head(
-                month, period, money(total, base_currency, t), money(balance, base_currency, t)
-            )
+        spent = bold(amount(summary.spent_total, t))
+        blocks.append(
+            [
+                header,
+                t.spent_of(spent, money(total, base_currency, t), _pct(summary.spent_total, total)),
+                bar(summary.spent_total, total),
+            ]
         )
+        lines = []
         for line in summary.lines:
             mark = " ⚠" if line.spent >= line.budget else ""
             if not mark and forecast_factor and line.spent * forecast_factor > line.budget:
                 mark = f" 📈 ~{amount(round_hundreds(line.spent * forecast_factor), t)}"
-            lines.append(
-                t.budget_line(
-                    category_label(line.category),
-                    amount(line.budget, t),
-                    _pct(line.budget, total),
-                    amount(line.spent, t),
-                    _pct(line.spent, line.budget),
-                    mark,
-                )
-            )
+            of = t.of_total(amount(line.spent, t), amount(line.budget, t))
+            lines.append(f"{label_bold(line.category)} — {of}{mark}")
+            lines.append(f"{bar(line.spent, line.budget)} {_pct(line.spent, line.budget)}%")
+        blocks.append(lines)
         if summary.unbudgeted:
-            items = ", ".join(
-                f"{category_label(line.category)} {amount(line.spent, t)}"
-                for line in summary.unbudgeted
+            items = " · ".join(
+                f"{label(line.category)} {amount(line.spent, t)}" for line in summary.unbudgeted
             )
-            lines.append(t.no_limit(items))
-        lines.append(t.spent_of(amount(summary.spent_total, t), money(total, base_currency, t)))
-        planned, cover = summary.planned_left, balance - summary.planned_left
-        if cover >= 0:
-            lines.append(t.coverage_ok(money(planned, base_currency, t)))
-        else:
-            lines.append(t.coverage_short(money(-cover, base_currency, t)))
+            blocks.append([t.no_limit(items)])
+        footer = [_balance_line(balance, summary.planned_left, t, base_currency)]
     else:
-        lines.append(t.budget_not_set(month, period))
-        for line in summary.unbudgeted:
-            lines.append(f"{category_label(line.category)}: {amount(line.spent, t)}")
-        lines.append(t.spent_total(money(summary.spent_total, base_currency, t)))
+        lines = [header, f"{t.BUDGET_NOT_SET} · " + t.spent_total(
+            bold(money(summary.spent_total, base_currency, t)))]  # fmt: skip
+        lines += [
+            f"{label(line.category)} — {amount(line.spent, t)}" for line in summary.unbudgeted
+        ]
+        blocks.append(lines)
+        footer = [_balance_line(balance, None, t, base_currency)]
+    funds_text = funds_block(funds or [], t, base_currency)
+    if funds_text:
+        footer.append(funds_text)
     if forecast_factor and summary.spent_total > 0:
         projected = round_hundreds(summary.spent_total * forecast_factor)
-        lines.append(t.forecast(money(projected, base_currency, t)))
+        footer.append(t.forecast(money(projected, base_currency, t)))
+    blocks.append(footer)
     if total <= 0:
-        lines.append(t.balance(money(balance, base_currency, t)))
-        lines.append(t.SET_BUDGET_HINT)
-    return "\n".join(lines)
+        blocks.append([t.SET_BUDGET_HINT])
+    return "\n\n".join("\n".join(block) for block in blocks if block)
 
 
 def month_summary(roll, t: Texts, *, tz: str, base_currency: str) -> str:
@@ -362,33 +422,34 @@ def month_summary(roll, t: Texts, *, tz: str, base_currency: str) -> str:
     closed = roll.closed
     month = period_month(closed.period, tz)
     next_month = period_month(roll.opened, tz)
-    balance = t.balance(money(roll.balance, base_currency, t)) + "."
+    head = _header("📊", t.summary_title(month), period_range(closed.period, tz, t))
     if closed.budget_total > 0:
+        total = closed.budget_total
         lines = [
-            t.summary_head(
-                month,
-                amount(closed.spent_total, t),
-                money(closed.budget_total, base_currency, t),
-            )
+            head,
+            t.spent_of(
+                bold(amount(closed.spent_total, t)),
+                money(total, base_currency, t),
+                _pct(closed.spent_total, total),
+            ),
+            bar(closed.spent_total, total),
         ]
         if closed.leftover >= 0:
-            lines.append(t.summary_leftover(money(closed.leftover, base_currency, t)))
+            lines.append(t.summary_leftover(bold(money(closed.leftover, base_currency, t))))
         else:
-            lines.append(t.summary_overspend(money(-closed.leftover, base_currency, t)))
-        lines.append(balance)
+            lines.append(t.summary_overspend(bold(money(-closed.leftover, base_currency, t))))
     else:
-        lines = [
-            t.summary_head_no_budget(month, money(closed.spent_total, base_currency, t)),
-            balance,
-        ]
+        lines = [head, t.spent_total(bold(money(closed.spent_total, base_currency, t)))]
+    footer = [_balance_line(roll.balance, None, t, base_currency)]
     if roll.next_budget > 0:
-        lines.append(t.next_budget(next_month, money(roll.next_budget, base_currency, t)))
+        footer.append(t.next_budget(next_month, money(roll.next_budget, base_currency, t)))
     else:
-        lines.append(t.next_budget_not_set(next_month))
-    return "\n".join(lines)
+        footer.append(t.next_budget_not_set(next_month))
+    return "\n".join(lines) + "\n\n" + "\n".join(footer)
 
 
 def budget_template(items: list[tuple[Category, Decimal]], base_currency: str, t: Texts) -> str:
+    """Шаблон бюджета в /settings — простой текст."""
     total = sum((value for _, value in items), Decimal(0))
     if not items:
         return t.TEMPLATE_EMPTY
@@ -400,11 +461,11 @@ def budget_template(items: list[tuple[Category, Decimal]], base_currency: str, t
 
 
 def budget_suggestion(items: list[tuple[Category, Decimal]], base_currency: str, t: Texts) -> str:
-    """Бюджет по фактическим тратам (specs/v2 В12)."""
+    """Бюджет по фактическим тратам (specs/v2 В12) — HTML: приходит вместе с /budget и итогом."""
     total = sum((value for _, value in items), Decimal(0))
-    lines = [t.BUDGET_SUGGEST_HEAD]
-    lines += [f"{category_label(category)} ≈ {amount(value, t)}" for category, value in items]
-    lines += [t.total(money(total, base_currency, t)), "", t.BUDGET_SUGGEST_ASK]
+    lines = [bold(esc(t.BUDGET_SUGGEST_HEAD))]
+    lines += [f"{label(category)} ≈ {amount(value, t)}" for category, value in items]
+    lines += [t.total(bold(money(total, base_currency, t))), "", esc(t.BUDGET_SUGGEST_ASK)]
     return "\n".join(lines)
 
 
@@ -441,65 +502,83 @@ def query_answer(
     authors: dict[int, str],
     categories: dict[int, Category],
 ) -> str:
-    """Ответ на вопрос. answer — services.reports.QueryAnswer."""
+    """Ответ на вопрос (SPEC 8.8). answer — services.reports.QueryAnswer."""
     if answer.count == 0:
         return t.NOTHING_FOUND
     if answer.category is not None:
-        head = category_label(answer.category)
+        head = label(answer.category)
     else:
         head = t.INCOMES if answer.type == "INCOME" else t.EXPENSES
     if answer.text:
-        head += f" («{answer.text}»)"
+        head += f" («{esc(answer.text)}»)"
     if answer.member is not None:
-        head += f", {answer.member.first_name},"
+        head += f", {esc(answer.member.first_name)},"
     head += f" {period_label(answer.period, today, t)}"
     records = t.plural_records(answer.count)
     if answer.metric == "count":
-        return f"{head}: {records}."
+        return f"{head}: {bold(records)}."
+    total = bold(money(answer.total, base_currency, t))
     if answer.metric == "sum":
-        return f"{head}: {money(answer.total, base_currency, t)}, {records}."
-    lines = [f"{head}: {money(answer.total, base_currency, t)}, {records}."]
+        return f"{head}: {total}, {records}."
+    lines = [f"{head}: {total}, {records}.", ""]
     for tx in answer.rows:
         category = categories.get(tx.category_id) if tx.category_id else None
         parts = [
             day(timeutil.local_date(tx.spent_at, tz), today, t),
-            category_label(category) if category else t.INCOME_ROW,
-            money(tx.original_amount, tx.original_currency.strip(), t),
-            f"«{tx.note}»" if tx.note else None,
+            label(category) if category else t.INCOME_ROW,
+            bold(money(tx.original_amount, tx.original_currency.strip(), t)),
+            f"«{esc(tx.note)}»" if tx.note else None,
         ]
-        lines.append(" · ".join(p for p in parts if p) + f" — {authors.get(tx.user_id, '?')}")
+        lines.append(
+            "• " + " · ".join(p for p in parts if p) + f" — {esc(authors.get(tx.user_id, '?'))}"
+        )
     if answer.count > len(answer.rows):
         lines.append(t.and_more(answer.count - len(answer.rows)))
     return "\n".join(lines)
 
 
-def report(rep, t: Texts, *, base_currency: str, today: date, title: str | None = None) -> str:
-    """/report (SPEC 8.9). rep — services.reports.Report."""
+def report(
+    rep,
+    t: Texts,
+    *,
+    base_currency: str,
+    today: date,
+    title: str | None = None,
+    funds: list[tuple[Category, Decimal]] | None = None,
+) -> str:
+    """/report (SPEC 8.9, стиль — specs/v2 В15). rep — services.reports.Report."""
     head = f"{title or t.REPORT_TITLE} {period_label(rep.period, today, t)}"
-    lines = [f"{head} ({t.date_range(rep.period.first_day, rep.period.last_day)})"]
-    lines.append(t.incomes_line(money(rep.income, base_currency, t)))
-    for category, total in rep.income_by_category:
-        lines.append(
-            f"{category_label(category)} — {amount(total, t)} ({_pct(total, rep.income)}%)"
-        )
-    lines.append(t.expenses_line(money(rep.expense, base_currency, t)))
+    blocks = [[f"{bold(esc(head))} · {t.date_range(rep.period.first_day, rep.period.last_day)}"]]
+    incomes = [bold(t.incomes_line(money(rep.income, base_currency, t)))]
+    incomes += [
+        f"{label(category)} — {amount(total, t)} ({_pct(total, rep.income)}%)"
+        for category, total in rep.income_by_category
+    ]
+    blocks.append(incomes)
+    expenses = [bold(t.expenses_line(money(rep.expense, base_currency, t)))]
     before = {c.id: total for c, total in rep.previous.by_category} if rep.previous else {}
     for category, total in rep.by_category:
         change = _change(before.get(category.id), total)
         suffix = f", {change}" if change else ""
-        lines.append(
-            f"{category_label(category)} — {amount(total, t)} ({_pct(total, rep.expense)}%{suffix})"
+        expenses.append(
+            f"{label(category)} — {amount(total, t)} ({_pct(total, rep.expense)}%{suffix})"
         )
+    blocks.append(expenses)
     if rep.by_member:
-        members = " · ".join(
-            f"{user.first_name} {amount(total, t)}" for user, total in rep.by_member
+        blocks.append(
+            [bold(t.BY_MEMBERS)]
+            + [f"👤 {esc(user.first_name)} — {amount(total, t)}" for user, total in rep.by_member]
         )
-        lines.append(t.by_members(members))
     sign = "+" if rep.net > 0 else ""
-    lines.append(t.net_line(f"{sign}{money(rep.net, base_currency, t)}"))
+    mark = " ✅" if rep.net > 0 else ""
+    footer = [t.net_line(bold(f"{sign}{money(rep.net, base_currency, t)}")) + mark]
     if rep.previous is not None:
-        lines.append(_comparison(rep, t))
-    return "\n".join(lines)
+        footer.append(_comparison(rep, t))
+    funds_text = funds_block(funds or [], t, base_currency)
+    if funds_text:
+        footer.append(funds_text)
+    blocks.append(footer)
+    return "\n\n".join("\n".join(block) for block in blocks)
 
 
 def _change(before: Decimal | None, now: Decimal) -> str | None:
@@ -515,11 +594,11 @@ def _comparison(rep, t: Texts) -> str:
     prev = rep.previous
     days = (rep.period.last_day - rep.period.first_day).days + 1
     if rep.period.month is not None:
-        label = t.VS_MONTH
+        label_ = t.VS_MONTH
     elif days == 7:
-        label = t.VS_WEEK
+        label_ = t.VS_WEEK
     else:
-        label = t.vs_days(days)
+        label_ = t.vs_days(days)
     parts = []
     expense = _change(prev.expense, rep.expense)
     if expense:
@@ -527,4 +606,4 @@ def _comparison(rep, t: Texts) -> str:
     income = _change(prev.income, rep.income)
     if income:
         parts.append(t.incomes_change(income))
-    return f"{label}: " + (", ".join(parts) if parts else t.NO_CHANGE)
+    return f"{label_}: " + (", ".join(parts) if parts else t.NO_CHANGE)

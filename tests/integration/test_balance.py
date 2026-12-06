@@ -68,7 +68,7 @@ async def test_adjust_only_changes_balance(env):
     card = env.bot.session.visible()[-1]
     assert card.text.splitlines() == [
         f"⚖ Баланс поправлен: +6{NBSP}000 RUB — Герман",
-        f"   Баланс: 152{NBSP}000 RUB",
+        f"Баланс: 152{NBSP}000 RUB",
     ]
     assert list(buttons(card)) == [texts.BTN_DELETE]
 

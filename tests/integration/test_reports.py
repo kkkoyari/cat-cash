@@ -124,7 +124,7 @@ async def test_question_list_count_and_empty(env):
     await env.feed(env.upd.message(HUMAN, "доходы списком"))
     lines = env.sent[-1].splitlines()
     assert lines[0].startswith("💰 Доходы за ")
-    assert lines[1] == f"сегодня · 💰 Прочие доходы · 50{NBSP}000 RUB · «зарплата» — Герман"
+    assert lines[2] == f"• сегодня · 💰 Прочие доходы · 50{NBSP}000 RUB · «зарплата» — Герман"
 
     env.llm.answer("что на кино?", intent="question",
                    query={"metric": "count", "text": "кино"})  # fmt: skip
@@ -149,12 +149,15 @@ async def test_report_command(env):
     await env.feed(env.upd.message(HUMAN, "/report"))
     lines = env.sent[-1].splitlines()
     assert lines[1:] == [
+        "",
         f"Доходы: 50{NBSP}000 RUB",
         f"💰 Прочие доходы — 50{NBSP}000 (100%)",
+        "",
         f"Расходы: 40{NBSP}000 RUB",
         f"🛒 Продукты — 30{NBSP}000 (75%)",
         f"🚕 Транспорт — 10{NBSP}000 (25%)",
-        f"Итог: +10{NBSP}000 RUB",
+        "",
+        f"Итог: +10{NBSP}000 RUB ✅",
     ]
     await env.feed(env.upd.message(HUMAN, "/report вчерашний"))
     assert env.sent[-1] == texts.PERIOD_HELP
@@ -165,7 +168,7 @@ async def test_last_sends_cards(env):
     for amount in (100, 200, 300):
         await env.add(space.id, HUMAN, "expense", amount, TODAY, category="Дом")
     await env.feed(env.upd.message(HUMAN, "/last"))
-    cards = env.bot.session.of(SendMessage)
+    cards = env.bot.session.visible()
     assert [c.text.split(" · ")[0] for c in cards] == ["✅ 100 RUB", "✅ 200 RUB", "✅ 300 RUB"]
     assert all(c.reply_markup is not None for c in cards)
 

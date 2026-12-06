@@ -93,8 +93,9 @@ async def period_roll(bot: Bot, sessionmaker: async_sessionmaker[AsyncSession]) 
             log.info("period closed", extra={"space_id": space_id})
             if chat_id is not None:
                 await sending.send_to_thread(
-                    bot, chat_id, spaces.thread_of(space), text, reply_markup=markup
-                )
+                    bot, chat_id, spaces.thread_of(space), text,
+                    reply_markup=markup, parse_mode=formatting.HTML,
+                )  # fmt: skip
         except Exception:
             log.exception("period_roll failed", extra={"space_id": space_id})
 
@@ -182,7 +183,9 @@ async def weekly_report(
                 chat_id = await spaces.chat_id_of(session, space)
                 await session.commit()
             if chat_id is not None:
-                await sending.send_to_thread(bot, chat_id, spaces.thread_of(space), text)
+                await sending.send_to_thread(
+                    bot, chat_id, spaces.thread_of(space), text, parse_mode=formatting.HTML
+                )
             log.info("weekly report sent", extra={"space_id": space_id})
         except Exception:
             log.exception("weekly_report failed", extra={"space_id": space_id})

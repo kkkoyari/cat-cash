@@ -85,7 +85,7 @@ async def test_expense_saved_with_card(env):
     env.llm.answer("такси 1200", intent="expense", amount=1200, category="Транспорт", note="такси")
     await env.feed(env.upd.message(HUMAN, "такси 1200"))
 
-    assert env.sent == [f"✅ 1{NBSP}200 RUB · 🚕 Транспорт · «такси» · сегодня — Герман"]
+    assert env.sent == [f"✅ 1{NBSP}200 RUB · 🚕 Транспорт · «такси»\nсегодня — Герман"]
     [tx] = await env.txs()
     assert (tx.type, tx.original_amount, tx.base_amount, tx.exchange_rate) == (
         "EXPENSE", Decimal("1200.00"), Decimal("1200.00"), Decimal("1"),
@@ -114,8 +114,9 @@ async def test_income_card_shows_balance(env):
                    note="зарплата")  # fmt: skip
     await env.feed(env.upd.message(HUMAN, "+50000 зарплата"))
     assert env.sent[-1].splitlines() == [
-        f"💰 Доход 50{NBSP}000 RUB · 💼 Зарплата · «зарплата» — Герман",
-        f"   Баланс: 50{NBSP}000 RUB",
+        f"💰 Доход 50{NBSP}000 RUB · 💼 Зарплата · «зарплата»",
+        "сегодня — Герман",
+        f"Баланс: 50{NBSP}000 RUB",
     ]
 
 
@@ -238,7 +239,8 @@ async def test_buttons_change_category_and_delete(env):
     [tx] = await env.txs()
     assert tx.category_id == cafe.id
     assert env.sent[-1].splitlines() == [
-        f"✅ 1{NBSP}200 RUB · 🍽 Кафе и рестораны · «такси» · сегодня — Герман",
+        f"✅ 1{NBSP}200 RUB · 🍽 Кафе и рестораны · «такси»",
+        "сегодня — Герман",
         "✏ изменил(а) Герман",
     ]
 

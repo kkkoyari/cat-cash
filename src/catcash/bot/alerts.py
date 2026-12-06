@@ -38,4 +38,5 @@ async def notify_alert(
             base_currency=space.base_currency,
             forecast=alert.forecast,
         ),
+        parse_mode=formatting.HTML,
     )

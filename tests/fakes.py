@@ -1,8 +1,11 @@
 """Фейковый Bot для хендлер-тестов: запросы к Telegram записываются, а не отправляются."""
 
 import itertools
+import re
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from html import unescape
+from html.parser import HTMLParser
 from types import SimpleNamespace
 from typing import Any
 
@@ -25,6 +28,49 @@ from catcash.i18n import en, ru
 
 PROGRESS_TEXTS = {ru.PROGRESS, ru.PROGRESS_VOICE, en.PROGRESS, en.PROGRESS_VOICE}
 BOT_USER = User(id=42, is_bot=True, first_name="CatCash", username="catcash_bot")  # id = токен
+HTML_TAGS = {"b", "i", "u", "s", "code", "pre", "a", "blockquote", "tg-spoiler"}
+
+
+class _TelegramHtml(HTMLParser):
+    """Как Telegram разбирает parse_mode=HTML: только его теги, парные, «&» — только сущностью."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.stack: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        if tag not in HTML_TAGS:
+            raise ValueError(f"unsupported tag {tag}")
+        self.stack.append(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self.stack or self.stack.pop() != tag:
+            raise ValueError(f"unexpected end tag {tag}")
+
+    def handle_data(self, data: str) -> None:
+        if "<" in data or ">" in data:
+            raise ValueError("bare < or >")
+
+
+def is_html(method: Any) -> bool:
+    return getattr(method, "parse_mode", None) == "HTML"
+
+
+def valid_html(text: str) -> bool:
+    if re.search(r"&(?!(lt|gt|amp|quot);)", text):
+        return False
+    parser = _TelegramHtml()
+    try:
+        parser.feed(text)
+        parser.close()
+    except ValueError:
+        return False
+    return not parser.stack
+
+
+def plain(method: Any) -> str:
+    """Текст, как его видит человек: без HTML-тегов и сущностей."""
+    return unescape(re.sub(r"</?[a-z-]+>", "", method.text)) if is_html(method) else method.text
 
 
 class FakeSession(BaseSession):
@@ -40,6 +86,9 @@ class FakeSession(BaseSession):
     async def make_request(self, bot: Bot, method: TelegramMethod[Any], timeout: int | None = None):  # noqa: ASYNC109
         if isinstance(method, SendMessage) and method.message_thread_id in self.missing_threads:
             raise TelegramBadRequest(method, "Bad Request: message thread not found")
+        if isinstance(method, SendMessage | EditMessageText) and is_html(method):
+            if not valid_html(method.text):
+                raise TelegramBadRequest(method, "Bad Request: can't parse entities")
         self.requests.append(method)
         if isinstance(method, SendMessage | EditMessageText):
             chat_id = int(method.chat_id) if method.chat_id is not None else 0
@@ -52,7 +101,7 @@ class FakeSession(BaseSession):
                 date=datetime.now(UTC),
                 chat=Chat(id=chat_id, type="private" if chat_id > 0 else "group"),
                 from_user=BOT_USER,
-                text=method.text,
+                text=plain(method),
             )
         if isinstance(method, GetFile):
             return File(
@@ -71,7 +120,7 @@ class FakeSession(BaseSession):
     def sent_texts(self) -> list[str]:
         """Тексты бота без «Записываю…»: оно потом правкой превращается в результат."""
         return [
-            r.text
+            plain(r)
             for r in self.requests
             if isinstance(r, SendMessage | EditMessageText) and r.text not in PROGRESS_TEXTS
         ]
@@ -84,11 +133,11 @@ class FakeSession(BaseSession):
             if isinstance(r, SendMessage):
                 message_id = self._sent_ids[id(r)]
                 view[message_id] = SimpleNamespace(
-                    message_id=message_id, chat_id=r.chat_id, text=r.text,
+                    message_id=message_id, chat_id=r.chat_id, text=plain(r),
                     message_thread_id=r.message_thread_id, reply_markup=r.reply_markup,
                 )  # fmt: skip
             elif isinstance(r, EditMessageText) and r.message_id in view:
-                view[r.message_id].text = r.text
+                view[r.message_id].text = plain(r)
                 view[r.message_id].reply_markup = r.reply_markup
         return list(view.values())
 

@@ -34,13 +34,14 @@ async def test_saving_out_and_withdrawal_with_interest(env):
                      category=CUSHION, direction="out")  # fmt: skip
     assert card.splitlines() == [
         f"🏦 10{NBSP}000 RUB → 🛟 {CUSHION} — Герман",
-        f"   В фонде: 10{NBSP}000 · Баланс: 40{NBSP}000 RUB",
+        f"В фонде: 10{NBSP}000 · Баланс: 40{NBSP}000 RUB",
     ]
     assert await balance(env, space) == Decimal(40000)
 
     # /budget и /report: фонд виден, накопления — не расход
     await env.feed(env.upd.message(HUMAN, "/budget"))
-    assert env.sent[-1].splitlines()[-1] == f"Накопления: 🛟 {CUSHION} 10{NBSP}000"
+    lines = env.sent[-1].splitlines()
+    assert lines[lines.index(f"🏦 Накопления 10{NBSP}000 RUB") + 1] == f"🛟 {CUSHION} 10{NBSP}000"
     await env.feed(env.upd.message(HUMAN, "/report"))
     assert "Расходы: 0 RUB" in env.sent[-1]
 
@@ -49,8 +50,8 @@ async def test_saving_out_and_withdrawal_with_interest(env):
                      category=CUSHION, direction="in")  # fmt: skip
     assert card.splitlines() == [
         f"🏦 10{NBSP}000 RUB ← 🛟 {CUSHION} — Герман",
-        f"   + 2{NBSP}000 RUB сверх фонда — доход 🏦 Проценты и кэшбэк",
-        f"   В фонде: 0 · Баланс: 52{NBSP}000 RUB",
+        f"+ 2{NBSP}000 RUB сверх фонда — доход 🏦 Проценты и кэшбэк",
+        f"В фонде: 0 · Баланс: 52{NBSP}000 RUB",
     ]
     *_, withdrawal, interest = await env.txs()
     assert (withdrawal.type, withdrawal.direction, withdrawal.base_amount) == (
@@ -78,7 +79,7 @@ async def test_debts_lifecycle(env):
                      counterparty="Саня", direction="out")  # fmt: skip
     assert card.splitlines() == [
         f"🤝 Дали в долг 2{NBSP}000 RUB · Саня — Герман",
-        f"   Саня: должны вам 2{NBSP}000 RUB",
+        f"Саня: должны вам 2{NBSP}000 RUB",
     ]
     assert await balance(env, space) == Decimal(-2000)
     # известные имена уходят в промпт
@@ -87,7 +88,7 @@ async def test_debts_lifecycle(env):
     assert "Известные должники и кредиторы: Саня." in env.llm.calls[-1]["system"]
     assert reply.splitlines() == [
         f"🤝 Вам вернули 2{NBSP}000 RUB · саня — Герман",
-        "   саня: в расчёте ✅",
+        "саня: в расчёте ✅",
     ]
     await env.feed(env.upd.message(HUMAN, "/debts"))
     assert env.sent[-1] == texts.NO_DEBTS
@@ -98,12 +99,12 @@ async def test_debts_lifecycle(env):
     assert await balance(env, space) == Decimal(10000)
     reply = await say(env, "кто кому должен?", intent="question",
                       query={"metric": "debts"})  # fmt: skip
-    assert reply == f"Вы должны: мама 10{NBSP}000 RUB"
+    assert reply == f"🤝 Вы должны\nмама — 10{NBSP}000 RUB"
     card = await say(env, "вернул маме 4000", intent="debt", amount=4000,
                      counterparty="мама", direction="out")  # fmt: skip
     assert card.splitlines() == [
         f"🤝 Вернули долг 4{NBSP}000 RUB · мама — Герман",
-        f"   мама: вы должны 6{NBSP}000 RUB",
+        f"мама: вы должны 6{NBSP}000 RUB",
     ]
     # долги — не расходы и не доходы
     await env.feed(env.upd.message(HUMAN, "/report"))
@@ -128,7 +129,7 @@ async def test_transfer_between_funds(env):
                      from_category=CUSHION, direction="out")  # fmt: skip
     assert card.splitlines() == [
         f"🔁 3{NBSP}000 RUB: 🛟 {CUSHION} → 🐷 Накопления — Герман",
-        f"   🛟 {CUSHION} 7{NBSP}000 · 🐷 Накопления 3{NBSP}000",
+        f"🛟 {CUSHION} 7{NBSP}000 · 🐷 Накопления 3{NBSP}000",
     ]
     assert await balance(env, space) == Decimal(40000)
     *_, target, source = await env.txs()
@@ -145,7 +146,8 @@ async def test_transfer_between_funds(env):
     *_, target, source = await env.txs()
     assert target.deleted_at is not None and source.deleted_at is not None
     await env.feed(env.upd.message(HUMAN, "/budget"))
-    assert env.sent[-1].splitlines()[-1] == f"Накопления: 🛟 {CUSHION} 10{NBSP}000"
+    lines = env.sent[-1].splitlines()
+    assert lines[lines.index(f"🏦 Накопления 10{NBSP}000 RUB") + 1] == f"🛟 {CUSHION} 10{NBSP}000"
 
 
 async def test_transfer_more_than_in_fund_is_refused(env):

@@ -25,16 +25,15 @@ async def budget_text(session: AsyncSession, space: Space, t: i18n.Texts | None 
     period = await budgets.ensure_open_period(session, space, now)
     summary = await budgets.period_summary(session, space, period)
     t = t or texts(space)
-    text = formatting.budget_report(
+    return formatting.budget_report(
         summary,
         t,
         tz=space.timezone,
         base_currency=space.base_currency,
         balance=await budgets.balance(session, space.id),
         forecast_factor=budgets.forecast_factor(period, space.timezone, now),
+        funds=await records.fund_balances(session, space),
     )
-    funds = formatting.funds_line(await records.fund_balances(session, space), t)
-    return f"{text}\n{funds}" if funds else text
 
 
 async def suggestion_text(

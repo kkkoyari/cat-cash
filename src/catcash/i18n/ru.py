@@ -336,7 +336,7 @@ def allocation_head(original: str, category: str, month: int, author: str) -> st
 
 
 def allocation_budget(budget: str, balance: str) -> str:
-    return f"   Бюджет категории: {budget} · Баланс: {balance}"
+    return f"Бюджет категории: {budget} · Баланс: {balance}"
 
 
 def budget_over_balance(value: str) -> str:
@@ -361,40 +361,20 @@ def alert_hint(suggestion: str, category: str, balance: str) -> str:
 
 
 # --- /budget, итог месяца, шаблон ---
-def budget_head(month: int, period: str, total: str, balance: str) -> str:
-    return f"Бюджет {MONTHS_GENITIVE[month - 1]} ({period}): {total} · Баланс: {balance}"
-
-
-def coverage_ok(planned: str) -> str:
-    return f"Осталось по плану: {planned} — баланс покрывает ✅"
-
-
-def coverage_short(value: str) -> str:
-    return f"⚠ Баланса не хватает на план: −{value}"
-
-
-def budget_not_set(month: int, period: str) -> str:
-    return f"Бюджет {MONTHS_GENITIVE[month - 1]} ({period}) не задан."
-
-
-def budget_line(category: str, budget: str, share: int, spent: str, pct: int, mark: str) -> str:
-    return f"{category}: {budget} · {share}% · потрачено {spent} ({pct}%){mark}"
-
-
 def no_limit(items: str) -> str:
     return f"Без лимита: {items}"
 
 
-def spent_of(spent: str, total: str) -> str:
-    return f"Итого потрачено: {spent} из {total}"
+def spent_of(spent: str, total: str, pct: int) -> str:
+    return f"Потрачено {spent} из {total} · {pct}%"
 
 
 def spent_total(spent: str) -> str:
-    return f"Итого потрачено: {spent}"
+    return f"Потрачено {spent}"
 
 
 def forecast(value: str) -> str:
-    return f"Прогноз на конец месяца: ~{value}"
+    return f"📈 Прогноз на конец месяца: ~{value}"
 
 
 def balance(value: str) -> str:
@@ -404,20 +384,12 @@ def balance(value: str) -> str:
 SET_BUDGET_HINT = "Задать бюджет по категориям — /settings → Бюджет."
 
 
-def summary_head(month: int, spent: str, total: str) -> str:
-    return f"📊 Итог {MONTHS_GENITIVE[month - 1]}: потрачено {spent} из {total}."
-
-
-def summary_head_no_budget(month: int, spent: str) -> str:
-    return f"📊 Итог {MONTHS_GENITIVE[month - 1]}: потрачено {spent}."
-
-
 def summary_leftover(leftover: str) -> str:
-    return f"Осталось {leftover}."
+    return f"Осталось {leftover} ✅"
 
 
 def summary_overspend(overspend: str) -> str:
-    return f"Перерасход {overspend}."
+    return f"Перерасход {overspend} ⚠"
 
 
 def next_budget(month: int, total: str) -> str:
@@ -467,10 +439,6 @@ def incomes_line(value: str) -> str:
 
 def expenses_line(value: str) -> str:
     return f"Расходы: {value}"
-
-
-def by_members(items: str) -> str:
-    return f"По участникам: {items}"
 
 
 def net_line(value: str) -> str:
@@ -758,10 +726,6 @@ def fund_line(fund: str, balance: str) -> str:
     return f"В фонде: {fund} · Баланс: {balance}"
 
 
-def funds(items: str) -> str:
-    return f"Накопления: {items}"
-
-
 NO_SAVINGS = "Накоплений пока нет. Отложить можно сообщением: «отложила 5000 в подушку»."
 
 
@@ -816,14 +780,6 @@ def settled(name: str) -> str:
     return f"{name}: в расчёте ✅"
 
 
-def owed_to_you(items: str) -> str:
-    return f"Вам должны: {items}"
-
-
-def you_owe_list(items: str) -> str:
-    return f"Вы должны: {items}"
-
-
 # --- меню правки карточки (specs/v2 В7) ---
 BTN_EDIT_TYPE = "Тип"
 BTN_EDIT_CATEGORY = "Категория"
@@ -839,3 +795,34 @@ ASK_NEW_CURRENCY = "Код валюты из трёх букв, например
 BAD_AMOUNT = "Не поняла сумму. Напишите числом, например 1100 или 100+50."
 DEBT_NAME_PLACEHOLDER = "Саня"
 CANNOT_TO_BUDGET = "Эту запись нельзя превратить в добавку."
+
+
+# --- сводки в стиле «блоки» (specs/v2 В15) ---
+def budget_title(month: int) -> str:
+    return f"Бюджет {MONTHS_GENITIVE[month - 1]}"
+
+
+def summary_title(month: int) -> str:
+    return f"Итог {MONTHS_GENITIVE[month - 1]}"
+
+
+def of_total(part: str, whole: str) -> str:
+    return f"{part} из {whole}"
+
+
+def balance_covered(balance: str) -> str:
+    return f"💰 Баланс {balance} — план покрыт ✅"
+
+
+def balance_short(balance: str, short: str) -> str:
+    return f"💰 Баланс {balance} — на план не хватает {short} ⚠"
+
+
+def savings_head(total: str) -> str:
+    return f"🏦 Накопления {total}"
+
+
+BUDGET_NOT_SET = "Бюджет не задан"
+BY_MEMBERS = "Кто сколько потратил"
+OWED_TO_YOU = "Вам должны"
+YOU_OWE = "Вы должны"

@@ -329,7 +329,7 @@ def allocation_head(original: str, category: str, month: int, author: str) -> st
 
 
 def allocation_budget(budget: str, balance: str) -> str:
-    return f"   Category budget: {budget} · Balance: {balance}"
+    return f"Category budget: {budget} · Balance: {balance}"
 
 
 def budget_over_balance(value: str) -> str:
@@ -354,40 +354,20 @@ def alert_hint(suggestion: str, category: str, balance: str) -> str:
 
 
 # --- /budget, month summary, template ---
-def budget_head(month: int, period: str, total: str, balance: str) -> str:
-    return f"{MONTHS_GENITIVE[month - 1]} budget ({period}): {total} · Balance: {balance}"
-
-
-def coverage_ok(planned: str) -> str:
-    return f"Left in the plan: {planned} — the balance covers it ✅"
-
-
-def coverage_short(value: str) -> str:
-    return f"⚠ The balance falls short of the plan: −{value}"
-
-
-def budget_not_set(month: int, period: str) -> str:
-    return f"No budget set for {MONTHS_GENITIVE[month - 1]} ({period})."
-
-
-def budget_line(category: str, budget: str, share: int, spent: str, pct: int, mark: str) -> str:
-    return f"{category}: {budget} · {share}% · spent {spent} ({pct}%){mark}"
-
-
 def no_limit(items: str) -> str:
     return f"No limit: {items}"
 
 
-def spent_of(spent: str, total: str) -> str:
-    return f"Total spent: {spent} of {total}"
+def spent_of(spent: str, total: str, pct: int) -> str:
+    return f"Spent {spent} of {total} · {pct}%"
 
 
 def spent_total(spent: str) -> str:
-    return f"Total spent: {spent}"
+    return f"Spent {spent}"
 
 
 def forecast(value: str) -> str:
-    return f"Month-end forecast: ~{value}"
+    return f"📈 Month-end forecast: ~{value}"
 
 
 def balance(value: str) -> str:
@@ -397,20 +377,12 @@ def balance(value: str) -> str:
 SET_BUDGET_HINT = "Set a budget per category — /settings → Budget."
 
 
-def summary_head(month: int, spent: str, total: str) -> str:
-    return f"📊 {MONTHS_GENITIVE[month - 1]} wrap-up: spent {spent} of {total}."
-
-
-def summary_head_no_budget(month: int, spent: str) -> str:
-    return f"📊 {MONTHS_GENITIVE[month - 1]} wrap-up: spent {spent}."
-
-
 def summary_leftover(leftover: str) -> str:
-    return f"{leftover} left over."
+    return f"{leftover} left over ✅"
 
 
 def summary_overspend(overspend: str) -> str:
-    return f"Overspent by {overspend}."
+    return f"Overspent by {overspend} ⚠"
 
 
 def next_budget(month: int, total: str) -> str:
@@ -460,10 +432,6 @@ def incomes_line(value: str) -> str:
 
 def expenses_line(value: str) -> str:
     return f"Expenses: {value}"
-
-
-def by_members(items: str) -> str:
-    return f"By member: {items}"
 
 
 def net_line(value: str) -> str:
@@ -750,10 +718,6 @@ def fund_line(fund: str, balance: str) -> str:
     return f"In the fund: {fund} · Balance: {balance}"
 
 
-def funds(items: str) -> str:
-    return f"Savings: {items}"
-
-
 NO_SAVINGS = "No savings yet. To put money aside, write: “put 5000 into emergency fund”."
 
 
@@ -808,14 +772,6 @@ def settled(name: str) -> str:
     return f"{name}: settled ✅"
 
 
-def owed_to_you(items: str) -> str:
-    return f"Owed to you: {items}"
-
-
-def you_owe_list(items: str) -> str:
-    return f"You owe: {items}"
-
-
 # --- card edit menu (specs/v2 В7) ---
 BTN_EDIT_TYPE = "Type"
 BTN_EDIT_CATEGORY = "Category"
@@ -831,3 +787,34 @@ ASK_NEW_CURRENCY = "Three-letter currency code, e.g. USD"
 BAD_AMOUNT = "I didn't get the amount. Send a number, e.g. 1100 or 100+50."
 DEBT_NAME_PLACEHOLDER = "Sam"
 CANNOT_TO_BUDGET = "This record can't become a budget top-up."
+
+
+# --- "blocks" style summaries (specs/v2 В15) ---
+def budget_title(month: int) -> str:
+    return f"{MONTHS_GENITIVE[month - 1]} budget"
+
+
+def summary_title(month: int) -> str:
+    return f"{MONTHS_GENITIVE[month - 1]} wrap-up"
+
+
+def of_total(part: str, whole: str) -> str:
+    return f"{part} of {whole}"
+
+
+def balance_covered(balance: str) -> str:
+    return f"💰 Balance {balance} — the plan is covered ✅"
+
+
+def balance_short(balance: str, short: str) -> str:
+    return f"💰 Balance {balance} — {short} short of the plan ⚠"
+
+
+def savings_head(total: str) -> str:
+    return f"🏦 Savings {total}"
+
+
+BUDGET_NOT_SET = "No budget set"
+BY_MEMBERS = "Who spent what"
+OWED_TO_YOU = "Owed to you"
+YOU_OWE = "You owe"
