@@ -57,7 +57,12 @@ class Existing:
 
 
 async def respond(
-    bot: Bot, space: Space, inbound: InboundMessage, text: str, markup: Any = None
+    bot: Bot,
+    space: Space,
+    inbound: InboundMessage,
+    text: str,
+    markup: Any = None,
+    parse_mode: str | None = None,
 ) -> int:
     """Ответ на сообщение: первый — правкой «Записываю…», следующие — новыми сообщениями.
 
@@ -68,8 +73,9 @@ async def respond(
         inbound.reply_message_id = None
         try:
             await bot.edit_message_text(
-                text=text, chat_id=inbound.chat_id, message_id=progress, reply_markup=markup
-            )
+                text=text, chat_id=inbound.chat_id, message_id=progress, reply_markup=markup,
+                parse_mode=parse_mode,
+            )  # fmt: skip
             return progress
         except TelegramAPIError as exc:  # «Записываю…» удалили или оно слишком старое
             log.info("progress not edited", extra={"inbound_id": inbound.id,
@@ -77,6 +83,7 @@ async def respond(
     sent = await sending.send(
         bot, space, inbound.chat_id, text,
         reply_parameters=sending.reply_to(inbound.message_id), reply_markup=markup,
+        parse_mode=parse_mode,
     )  # fmt: skip
     return sent.message_id
 
@@ -218,20 +225,21 @@ async def deliver(
     else:
         # вопрос, переспрос — или исходное сообщение отредактировали, и записей в нём больше нет
         await _drop_all(bot, session, space, existing, author)
-        markup = None
+        markup, parse_mode = None, None
         if outcome.kind == "question":
             assert outcome.parsed.query is not None
             text = await answer_text(
                 session, space, outcome.parsed.query,
                 timeutil.local_date(inbound.message_sent_at, space.timezone),
             )  # fmt: skip
+            parse_mode = formatting.HTML
         elif outcome.kind == "set_balance":
             text, markup = await _balance_question(session, space, outcome, t)
         else:
             text = outcome.reply or t.UNCLEAR
         if outcome.kind == "unclear":
             markup = _clarify_markup(outcome, catalog, t)
-        sent_id = await respond(bot, space, inbound, text, markup)
+        sent_id = await respond(bot, space, inbound, text, markup, parse_mode)
         if outcome.kind == "unclear":
             # запомнить вопрос: ответ на него разберём вместе с этим сообщением
             fields.update(clarification=text, clarification_message_id=sent_id)
@@ -331,7 +339,7 @@ async def _create(
         card_id = await respond(
             bot, space, inbound,
             await cards.render_allocation_card(session, space, allocation),
-            keyboards.allocation_card(allocation.id, texts(space)),
+            keyboards.allocation_card(allocation.id, texts(space)), formatting.HTML,
         )  # fmt: skip
         await budgets_repo.update_allocation(
             session, space.id, allocation.id, bot_message_id=card_id
@@ -356,12 +364,12 @@ async def _create(
         else None
     )
     if suggested is not None:  # трата явно про скрытую категорию каталога (specs/v2 В9)
-        text += "\n" + t.suggest_category(f"{suggested.emoji} {suggested.name}".strip())
+        text += "\n" + t.suggest_category(formatting.label(suggested))
         markup = keyboards.suggestion(tx, suggested, t)
         await events.track(
             session, "suggestion_shown", user_id=author.id, space_id=space.id, kind="category"
         )
-    card_id = await respond(bot, space, inbound, text, markup)
+    card_id = await respond(bot, space, inbound, text, markup, formatting.HTML)
     await transactions_repo.update_fields(session, space.id, tx.id, bot_message_id=card_id)
     if tips:
         await sending.send(bot, space, inbound.chat_id, texts(space).FIRST_RECORD_TIPS)

@@ -64,8 +64,8 @@ def test_allocation_card_matches_spec():
         category_budget=Decimal("42000"), balance=Decimal("46000"),
     )  # fmt: skip
     assert card.splitlines() == [
-        f"➕ 2{NBSP}000 RUB → 🛒 Продукты на октябрь — Герман",
-        f"   Бюджет категории: 42{NBSP}000 RUB · Баланс: 46{NBSP}000 RUB",
+        f"➕ <b>2{NBSP}000 RUB</b> → 🛒 Продукты на октябрь — Герман",
+        f"Бюджет категории: <b>42{NBSP}000 RUB</b> · Баланс: 46{NBSP}000 RUB",
     ]
     short = formatting.allocation_card(
         allocation, RU, category=FOOD, author="Герман", base_currency="RUB", month=10,
@@ -79,11 +79,12 @@ def test_alert_texts_match_spec():
                   balance=Decimal("46000"), base_currency="RUB")  # fmt: skip
     text = formatting.alert(RU, threshold=80, spent=Decimal("33600"), pct=80, **common)
     assert text.splitlines() == [
-        f"⚠ 🛒 Продукты: потрачено 33{NBSP}600 из 42{NBSP}000 RUB (80%).",
+        f"⚠ 🛒 <b>Продукты</b>: потрачено 33{NBSP}600 из 42{NBSP}000 RUB (80%).",
+        "▓▓▓▓▓▓▓▓░░",
         f"Можно увеличить бюджет: «+5{NBSP}000 продукты». Баланс: 46{NBSP}000 RUB.",
     ]
     over = formatting.alert(RU, threshold=100, spent=Decimal("43000"), pct=102, **common)
-    assert over.startswith("🔴 Лимит превышен: 🛒 Продукты: потрачено")
+    assert over.startswith("🔴 Лимит превышен: 🛒 <b>Продукты</b>: потрачено")
 
 
 def _summary(lines, unbudgeted=(), spent_total=None):
@@ -103,18 +104,26 @@ def test_budget_report():
         summary, RU, tz="Europe/Moscow", base_currency="RUB", balance=Decimal("46000")
     )
     assert report.splitlines() == [
-        f"Бюджет октября (1–31 окт): 52{NBSP}000 RUB · Баланс: 46{NBSP}000 RUB",
-        f"🛒 Продукты: 42{NBSP}000 · 80% · потрачено 31{NBSP}200 (74%)",
-        f"🚕 Транспорт: 10{NBSP}000 · 19% · потрачено 10{NBSP}600 (106%) ⚠",
+        "📊 <b>Бюджет октября</b> · 1–31 окт",
+        f"Потрачено <b>44{NBSP}800</b> из 52{NBSP}000 RUB · 86%",
+        "▓▓▓▓▓▓▓▓▓░",
+        "",
+        f"🛒 <b>Продукты</b> — 31{NBSP}200 из 42{NBSP}000",
+        "▓▓▓▓▓▓▓░░░ 74%",
+        f"🚕 <b>Транспорт</b> — 10{NBSP}600 из 10{NBSP}000 ⚠",
+        "▓▓▓▓▓▓▓▓▓▓ 106%",
+        "",
         f"Без лимита: 🏠 Дом 3{NBSP}000",
-        f"Итого потрачено: 44{NBSP}800 из 52{NBSP}000 RUB",
-        # по плану осталось только 10 800 в продуктах: перерасход такси план не уменьшает
-        f"Осталось по плану: 10{NBSP}800 RUB — баланс покрывает ✅",
+        "",
+        f"💰 Баланс <b>46{NBSP}000 RUB</b> — план покрыт ✅",
     ]
     short = formatting.budget_report(
         summary, RU, tz="Europe/Moscow", base_currency="RUB", balance=Decimal("4000")
     )
-    assert short.splitlines()[-1] == f"⚠ Баланса не хватает на план: −6{NBSP}800 RUB"
+    # по плану осталось только 10 800 в продуктах: перерасход такси план не уменьшает
+    assert short.splitlines()[-1] == (
+        f"💰 Баланс <b>4{NBSP}000 RUB</b> — на план не хватает 6{NBSP}800 RUB ⚠"
+    )
 
 
 def test_budget_report_without_template():
@@ -122,9 +131,15 @@ def test_budget_report_without_template():
     report = formatting.budget_report(
         summary, RU, tz="Europe/Moscow", base_currency="RUB", balance=Decimal("-3000")
     )
-    assert report.splitlines()[0] == "Бюджет октября (1–31 окт) не задан."
-    assert report.splitlines()[-2] == f"Баланс: −3{NBSP}000 RUB"
-    assert report.splitlines()[-1] == "Задать бюджет по категориям — /settings → Бюджет."
+    assert report.splitlines() == [
+        "📊 <b>Бюджет октября</b> · 1–31 окт",
+        f"Бюджет не задан · Потрачено <b>3{NBSP}000 RUB</b>",
+        f"🏠 Дом — 3{NBSP}000",
+        "",
+        f"💰 Баланс: <b>−3{NBSP}000 RUB</b>",
+        "",
+        "Задать бюджет по категориям — /settings → Бюджет.",
+    ]
 
 
 def test_month_summary_texts():
@@ -137,17 +152,21 @@ def test_month_summary_texts():
     assert formatting.month_summary(
         roll, RU, tz="Europe/Moscow", base_currency="RUB"
     ).splitlines() == [
-        f"📊 Итог октября: потрачено 96{NBSP}300 из 102{NBSP}000 RUB.",
-        f"Осталось 5{NBSP}700 RUB.",
-        f"Баланс: 51{NBSP}700 RUB.",
+        "📊 <b>Итог октября</b> · 1–31 окт",
+        f"Потрачено <b>96{NBSP}300</b> из 102{NBSP}000 RUB · 94%",
+        "▓▓▓▓▓▓▓▓▓░",
+        f"Осталось <b>5{NBSP}700 RUB</b> ✅",
+        "",
+        f"💰 Баланс: <b>51{NBSP}700 RUB</b>",
         f"Бюджет ноября: 100{NBSP}000 RUB (по шаблону).",
     ]
     over = budgets.RollResult(_summary([(FOOD, 10000, 0, 13200)]), november, Decimal(0),
                               Decimal("-3200"))  # fmt: skip
     lines = formatting.month_summary(over, RU, tz="Europe/Moscow", base_currency="RUB").splitlines()
-    assert lines[1:] == [
-        f"Перерасход 3{NBSP}200 RUB.",
-        f"Баланс: −3{NBSP}200 RUB.",
+    assert lines[3:] == [
+        f"Перерасход <b>3{NBSP}200 RUB</b> ⚠",
+        "",
+        f"💰 Баланс: <b>−3{NBSP}200 RUB</b>",
         "Бюджет ноября не задан — /settings → Бюджет.",
     ]
 
@@ -168,9 +187,10 @@ def test_budget_report_with_forecast():
         forecast_factor=Decimal(31) / 10,
     )  # fmt: skip
     lines = report.splitlines()
-    assert lines[1].endswith(f"потрачено 20{NBSP}000 (50%) 📈 ~62{NBSP}000")
-    assert lines[2].endswith("(20%)")  # прогноз 6 200 < 10 000 — без пометки
-    assert f"Прогноз на конец месяца: ~68{NBSP}200 RUB" in lines
+    assert f"🛒 <b>Продукты</b> — 20{NBSP}000 из 40{NBSP}000 📈 ~62{NBSP}000" in lines
+    # прогноз 6 200 < 10 000 — без пометки
+    assert f"🚕 <b>Транспорт</b> — 2{NBSP}000 из 10{NBSP}000" in lines
+    assert lines[-1] == f"📈 Прогноз на конец месяца: ~68{NBSP}200 RUB"
 
 
 def test_pace_alert_text():
@@ -181,5 +201,6 @@ def test_pace_alert_text():
         forecast=Decimal("48123"),
     )  # fmt: skip
     assert text.splitlines()[0] == (
-        f"📈 🛒 Продукты: при текущем темпе к концу месяца выйдет ~48{NBSP}100 из 42{NBSP}000 RUB."
+        f"📈 🛒 <b>Продукты</b>: при текущем темпе к концу месяца выйдет ~48{NBSP}100"
+        f" из 42{NBSP}000 RUB."
     )

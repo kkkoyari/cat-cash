@@ -44,7 +44,7 @@ async def test_savings_question(env):
     await say(env, "5000 в инвестиции", intent="saving", amount=5000,
               category="Инвестиции", direction="out")  # fmt: skip
     assert (await ask(env, "покажи накопления", "savings")).splitlines() == [
-        f"🏦 Накопления: 15{NBSP}000 RUB",
+        f"🏦 Накопления 15{NBSP}000 RUB",
         f"🛟 Подушка безопасности — 10{NBSP}000",
         f"📈 Инвестиции — 5{NBSP}000",
     ]

@@ -42,7 +42,10 @@ def test_expense_card_matches_spec():
         local_day=date(2026, 10, 20),
         today=TODAY,
     )
-    assert card == f"✅ 1{NBSP}200 RUB · 🚕 Транспорт · «такси» · вчера — Герман"
+    assert card.splitlines() == [
+        f"✅ <b>1{NBSP}200 RUB</b> · 🚕 Транспорт · «такси»",
+        "вчера — Герман",
+    ]
 
 
 def test_foreign_expense_card_shows_base_amount():
@@ -55,7 +58,7 @@ def test_foreign_expense_card_shows_base_amount():
         local_day=TODAY,
         today=TODAY,
     )
-    assert card.splitlines()[1] == f"   ≈ 1{NBSP}650 RUB"
+    assert card.splitlines()[1] == f"≈ 1{NBSP}650 RUB"
 
 
 def test_income_card_with_balance_and_editor():
@@ -71,8 +74,9 @@ def test_income_card_with_balance_and_editor():
         editor="Вика",
     )
     assert card.splitlines() == [
-        f"💰 Доход 50{NBSP}000 RUB · 💼 Зарплата · «зарплата» — Герман",
-        f"   Баланс: 98{NBSP}000 RUB",
+        f"💰 Доход <b>50{NBSP}000 RUB</b> · 💼 Зарплата · «зарплата»",
+        "сегодня — Герман",
+        f"Баланс: <b>98{NBSP}000 RUB</b>",
         "✏ изменил(а) Вика",
     ]
 
@@ -85,15 +89,21 @@ def test_expense_card_shows_category_budget_left():
     left = formatting.transaction_card(
         tx(), RU, **common, category_status=(Decimal(42000), Decimal(33200))
     )
-    assert left.splitlines()[1] == f"   🛒 Продукты: осталось 8{NBSP}800 из 42{NBSP}000"
+    assert left.splitlines()[2:] == [
+        f"🛒 Продукты: осталось <b>8{NBSP}800</b> из 42{NBSP}000",
+        "▓▓▓▓▓▓▓▓░░",
+    ]
     over = formatting.transaction_card(
         tx(), RU, **common, category_status=(Decimal(42000), Decimal(43200))
     )
-    assert over.splitlines()[1] == f"   🛒 Продукты: перерасход 1{NBSP}200 (бюджет 42{NBSP}000)"
+    assert over.splitlines()[2:] == [
+        f"🛒 Продукты: перерасход <b>1{NBSP}200</b> (бюджет 42{NBSP}000) ⚠",
+        "▓▓▓▓▓▓▓▓▓▓",
+    ]
     no_budget = formatting.transaction_card(
         tx(), RU, **common, category_status=(Decimal(0), Decimal(500))
     )
-    assert len(no_budget.splitlines()) == 1
+    assert len(no_budget.splitlines()) == 2
 
 
 def test_adjustment_card():
@@ -102,6 +112,30 @@ def test_adjustment_card():
         tx, RU, author="Герман", balance=Decimal("140000"), base_currency="RUB"
     )
     assert card.splitlines() == [
-        f"⚖ Баланс поправлен: −6{NBSP}000 RUB — Герман",
-        f"   Баланс: 140{NBSP}000 RUB",
+        f"⚖ Баланс поправлен: <b>−6{NBSP}000 RUB</b> — Герман",
+        f"Баланс: <b>140{NBSP}000 RUB</b>",
     ]
+
+
+def test_user_text_is_escaped_in_html_cards():
+    """specs/v2 В15: карточки уходят с parse_mode=HTML — строки пользователя экранируются."""
+    card = formatting.transaction_card(
+        tx(note="<b>кот</b> & пёс"),
+        RU,
+        category=Category(emoji="🐱", name="Кот <3"),
+        author="<Вика>",
+        base_currency="RUB",
+        local_day=TODAY,
+        today=TODAY,
+    )
+    assert card.splitlines() == [
+        f"✅ <b>1{NBSP}200 RUB</b> · 🐱 Кот &lt;3 · «&lt;b&gt;кот&lt;/b&gt; &amp; пёс»",
+        "сегодня — &lt;Вика&gt;",
+    ]
+
+
+def test_bar():
+    assert formatting.bar(Decimal(0), Decimal(100)) == "░" * 10
+    assert formatting.bar(Decimal(74), Decimal(100)) == "▓" * 7 + "░" * 3
+    assert formatting.bar(Decimal(250), Decimal(100)) == "▓" * 10
+    assert formatting.bar(Decimal(5), Decimal(0)) == "░" * 10

@@ -204,4 +204,4 @@ async def test_group_language(env):
 
     env.llm.answer("taxi 12", intent="expense", amount=12, category="Transport", note="taxi")
     await env.feed(env.upd.message(RU_USER, "taxi 12", chat=GROUP))
-    assert env.sends[-1].text == "✅ 12 USD · 🚕 Transport · «taxi» · today — Герман"
+    assert env.sends[-1].text == "✅ 12 USD · 🚕 Transport · «taxi»\ntoday — Герман"

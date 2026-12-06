@@ -129,6 +129,7 @@ async def refresh_card(bot: Bot, session: AsyncSession, space: Space, tx: Transa
             chat_id=tx.source_chat_id,
             message_id=tx.bot_message_id,
             reply_markup=keyboards.card_for(tx, texts(space)),
+            parse_mode=formatting.HTML,
         )
     except TelegramAPIError as exc:  # «message is not modified», карточку удалили и т.п.
         log.info("card not refreshed", extra={"tx_id": tx.id, "error": type(exc).__name__})
@@ -184,18 +185,25 @@ async def refresh_allocation_card(
         allocation.bot_message_id,
         await render_allocation_card(session, space, allocation),
         keyboards.allocation_card(allocation.id, texts(space)),
+        parse_mode=formatting.HTML,
     )
 
 
 async def edit_quietly(
-    bot: Bot, chat_id: int | None, message_id: int | None, text: str, markup: Any = None
+    bot: Bot,
+    chat_id: int | None,
+    message_id: int | None,
+    text: str,
+    markup: Any = None,
+    parse_mode: str | None = None,
 ) -> None:
     if chat_id is None or message_id is None:
         return
     try:
         await bot.edit_message_text(
-            text=text, chat_id=chat_id, message_id=message_id, reply_markup=markup
-        )
+            text=text, chat_id=chat_id, message_id=message_id, reply_markup=markup,
+            parse_mode=parse_mode,
+        )  # fmt: skip
     except TelegramAPIError as exc:  # «message is not modified», карточку удалили и т.п.
         log.info("card not edited", extra={"message_id": message_id, "error": type(exc).__name__})
 

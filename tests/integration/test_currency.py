@@ -119,8 +119,9 @@ async def test_foreign_expense_converted_on_card(env):
         "GEL", Decimal("33.00000000"), Decimal("1650.00"), TODAY,
     )  # fmt: skip
     assert env.sent[-1].splitlines() == [
-        "✅ 50 GEL · 🍽 Кафе и рестораны · «хинкали» · сегодня — Герман",
-        f"   ≈ 1{NBSP}650 RUB",
+        "✅ 50 GEL · 🍽 Кафе и рестораны · «хинкали»",
+        f"≈ 1{NBSP}650 RUB",
+        "сегодня — Герман",
     ]
 
 
