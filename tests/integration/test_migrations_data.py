@@ -34,7 +34,7 @@ SEED = [
     "INSERT INTO categories (space_id, name, emoji, sort_order, is_default, is_archived) VALUES "
     "(1, 'Продукты', '🛒', 0, false, false), (1, 'Другое', '📦', 8, true, false), "
     "(2, 'Продукты', '🛒', 0, false, false), (2, 'Другое', '📦', 8, true, false), "
-    "(2, 'Старое', '🗄', 9, false, true)",
+    "(2, 'Старое', '🗄', 9, false, true), (2, 'Спорт', '⚽', 10, false, false)",
     "INSERT INTO alert_rules (space_id, threshold_pct) VALUES (1, 80), (1, 100), (2, 80)",
     "INSERT INTO budget_defaults (space_id, category_id, amount) VALUES (1, 1, 40000)",
     "INSERT INTO budget_periods (space_id, period_start, period_end, status, leftover_snapshot, "
@@ -166,14 +166,15 @@ def test_migrations_on_database_with_data(alembic_cfg):
     ]
     keys = sql(
         fetch="SELECT space_id, name, default_key FROM categories "
-        "WHERE kind = 'expense' ORDER BY space_id, sort_order"
-    )
+        "WHERE kind = 'expense' AND sort_order < 50 ORDER BY space_id, sort_order"
+    )  # каталог (sort_order с 50) — ниже
     assert keys == [
         (1, "Продукты", "groceries"),
         (1, "Другое", "other"),
         (2, "Продукты", "groceries"),
         (2, "Другое", "other"),
         (2, "Старое", None),
+        (2, "Спорт", None),
     ]
     income_keys = sql(
         fetch="SELECT DISTINCT default_key FROM categories WHERE kind = 'income' ORDER BY 1"
@@ -181,6 +182,22 @@ def test_migrations_on_database_with_data(alembic_cfg):
     assert income_keys == [
         ("interest",), ("other_income",), ("refunds",), ("salary",), ("side_jobs",)
     ]  # fmt: skip
+    # фонды накоплений (specs/v2 В5): у каждого спейса три стартовых, «Инвестиции» по умолчанию
+    funds = sql(
+        fetch="SELECT space_id, count(*), count(*) FILTER (WHERE is_default AND "
+        "default_key = 'investments') FROM categories WHERE kind = 'savings' GROUP BY 1 ORDER BY 1"
+    )
+    assert funds == [(1, 3, 1), (2, 3, 1)]
+    # каталог (specs/v2 В9): 20 скрытых расходных категорий у каждого спейса, без предложений;
+    # в семье своя «Спорт» уже есть — каталожная пропущена
+    catalog = sql(
+        fetch="SELECT space_id, count(*), bool_and(is_archived), "
+        "count(suggest_declined_at) FROM categories WHERE default_key IN ('pets', 'kids', "
+        "'education', 'clothes', 'beauty', 'sport', 'travel', 'telecom', 'utilities', 'rent', "
+        "'car', 'electronics', 'hobby', 'charity', 'taxes', 'loans', 'alcohol', 'tobacco', "
+        "'insurance', 'courses') GROUP BY 1 ORDER BY 1"
+    )
+    assert catalog == [(1, 20, True, 0), (2, 19, True, 0)]
 
     # откат до первой ревизии и повторный накат на тех же данных
     for revision in reversed([first, *rest][:-1]):

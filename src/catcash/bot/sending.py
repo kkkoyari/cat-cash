@@ -5,12 +5,23 @@ from typing import Any
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import Message
+from aiogram.types import Message, ReplyParameters
 
+from catcash import i18n
 from catcash.db.models import Space
 from catcash.services import spaces
 
 log = logging.getLogger(__name__)
+
+
+def texts(space: Space) -> i18n.Texts:
+    """Тексты на языке спейса: всё, что бот пишет в чат спейса (SPEC 16)."""
+    return i18n.get(space.language)
+
+
+def reply_to(message_id: int) -> ReplyParameters:
+    """Отрицательный id — ответ кнопкой на переспрос (specs/v2 В10): отвечаем на сам переспрос."""
+    return ReplyParameters(message_id=abs(message_id), allow_sending_without_reply=True)
 
 
 def thread_for(space: Space, chat_id: int) -> int | None:

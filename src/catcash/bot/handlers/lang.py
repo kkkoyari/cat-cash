@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from catcash import i18n
 from catcash.bot import keyboards, menu, sending
 from catcash.bot.callback_data import LangCb
+from catcash.bot.handlers.start import confirm_text
 from catcash.db.models import Space, User
 from catcash.i18n import Texts
 from catcash.services import spaces
@@ -64,11 +65,18 @@ async def on_lang(
         return
     await query.answer()
     if callback_data.onboarding:
-        # первое сообщение онбординга перерисовываем на новом языке и продолжаем онбординг
-        await spaces.set_user_language(session, user, space, callback_data.code)
+        # первое сообщение онбординга перерисовываем на новом языке и продолжаем онбординг;
+        # в группе язык — у спейса группы, личный язык нажавшего не меняется (specs/v2 В22)
+        if message.chat.type == "private":
+            await spaces.set_user_language(session, user, space, callback_data.code)
+        elif space is not None:
+            await spaces.set_language(session, space, callback_data.code)
         t = i18n.get(callback_data.code)
         try:
-            await message.edit_text(t.ASK_CURRENCY, reply_markup=keyboards.onboarding_currency(t))
+            if space is not None:
+                await message.edit_text(
+                    confirm_text(space, t), reply_markup=keyboards.onboarding_confirm(t)
+                )
         except TelegramAPIError:
             pass
         await menu.set_chat_commands(bot, message.chat.id, message.chat.type, t)

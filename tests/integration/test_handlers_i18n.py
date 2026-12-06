@@ -1,9 +1,10 @@
 """Два языка (SPEC 16): автоопределение, смена языка, перевод категорий, уборка клавиатуры."""
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
-from aiogram.methods import EditMessageText, SendMessage, SetMyCommands
+from aiogram.methods import EditMessageText, SetMyCommands
 from aiogram.types import Chat, ReplyKeyboardRemove, User
 from sqlalchemy import select
 
@@ -35,8 +36,9 @@ class Env:
         self.upd = UpdateFactory()
 
     @property
-    def sends(self) -> list[SendMessage]:
-        return self.bot.session.of(SendMessage)
+    def sends(self) -> list[Any]:
+        """Сообщения бота, как их видно в чате (после правки «Записываю…» в карточку)."""
+        return self.bot.session.visible()
 
     def clear(self) -> None:
         self.bot.session.requests.clear()
@@ -87,7 +89,7 @@ async def test_language_detected_on_start(env):
     await env.feed(env.upd.message(EN_USER, "/start"))
 
     [ask] = env.sends
-    assert ask.text == en.ASK_CURRENCY
+    assert ask.text.startswith("Hi! I'm CatCash") and ask.text.endswith("All correct?")
     assert ask.reply_markup.inline_keyboard[-1][0].text == en.SWITCH_LANGUAGE
     user = await env.user(EN_USER)
     assert user.language == "en"
@@ -101,7 +103,8 @@ async def test_switch_language_during_onboarding(env):
     await env.feed(env.upd.callback(RU_USER, LangCb(code="en", onboarding=True).pack()))
 
     [edit] = env.bot.session.of(EditMessageText)
-    assert edit.text == en.ASK_CURRENCY
+    assert edit.text.endswith("All correct?")
+    assert edit.reply_markup.inline_keyboard[0][0].text == en.BTN_ALL_RIGHT
     user = await env.user(RU_USER)
     assert user.language == "en"
     space = await env.space(user.personal_space_id)
@@ -113,6 +116,7 @@ async def test_switch_language_during_onboarding(env):
     await env.feed(
         env.upd.callback(RU_USER, OnboardingCb(action="tz", value="Europe/Berlin").pack())
     )
+    await env.feed(env.upd.callback(RU_USER, OnboardingCb(action="ok").pack()))
     done = env.sends[-1]
     assert done.text == en.ONBOARDING_DONE
     assert isinstance(done.reply_markup, ReplyKeyboardRemove)  # и кнопку геопозиции тоже
@@ -183,7 +187,7 @@ async def test_lang_switches_language_and_translates_categories(env):
 async def test_group_language(env):
     await env.feed(env.upd.my_chat_member(RU_USER, GROUP, "left", "member"))
     [welcome] = env.sends
-    assert welcome.text == ru.GROUP_WELCOME
+    assert "веду общий бюджет этого чата" in welcome.text
 
     await env.feed(env.upd.message(RU_USER, "/lang", chat=GROUP))
     assert env.sends[-1].text == ru.CHOOSE_LANGUAGE

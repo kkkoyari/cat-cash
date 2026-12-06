@@ -5,7 +5,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from catcash.bot import formatting, keyboards, menu, pipeline
+from catcash.bot import cards, formatting, keyboards, menu, replies
 from catcash.bot.callback_data import FamilyCb
 from catcash.bot.filters import CURRENCY_RE
 from catcash.db.models import BudgetAllocation, Space, Transaction, User
@@ -13,7 +13,7 @@ from catcash.i18n import Texts
 from catcash.repositories import budgets as budgets_repo
 from catcash.repositories import spaces as spaces_repo
 from catcash.repositories import transactions as transactions_repo
-from catcash.services import currency, reports, timeutil
+from catcash.services import currency, records, reports, timeutil
 
 LAST_LIMIT = 10
 
@@ -66,7 +66,12 @@ async def cmd_budget(
     if space is None:
         await message.answer(t.NEED_START)
         return
-    await message.answer(await pipeline.budget_text(session, space, t))
+    text, markup = await replies.budget_text(session, space, t), keyboards.budget_actions(t)
+    suggestion = await replies.suggestion_text(session, space, t, user.id)
+    if suggestion is not None:  # шаблона нет, а трат достаточно (specs/v2 В12)
+        text += "\n\n" + suggestion
+        markup = keyboards.budget_suggestion(t, reconcile=True)
+    await message.answer(text, reply_markup=markup)
     await menu.hide_stale_keyboard(message, bot, session, user, t)
 
 
@@ -86,9 +91,17 @@ async def show_report(
         await message.answer(t.PERIOD_HELP)
         return
     rep = await reports.build_report(session, space, period)
-    await message.answer(
-        formatting.report(rep, t, base_currency=space.base_currency, today=_today(space))
-    )
+    text = formatting.report(rep, t, base_currency=space.base_currency, today=_today(space))
+    funds = formatting.funds_line(await records.fund_balances(session, space), t)
+    await message.answer(f"{text}\n{funds}" if funds else text)
+
+
+async def cmd_debts(message: Message, session: AsyncSession, space: Space | None, t: Texts) -> None:
+    """Кто кому должен (specs/v2 В6)."""
+    if space is None:
+        await message.answer(t.NEED_START)
+        return
+    await message.answer(await replies.debts_text(session, space, t))
 
 
 async def cmd_report(
@@ -120,11 +133,11 @@ async def cmd_last(message: Message, session: AsyncSession, space: Space | None,
         return
     for record in reversed(items):  # новые — внизу, как в чате
         if isinstance(record, BudgetAllocation):
-            text = await pipeline.render_allocation_card(session, space, record)
+            text = await cards.render_allocation_card(session, space, record)
             markup = keyboards.allocation_card(record.id, t)
         else:
-            text = await pipeline.render_card(session, space, record)
-            markup = keyboards.transaction_card(record.id, t)
+            text = await cards.render_card(session, space, record)
+            markup = keyboards.card_for(record, t)
         await message.answer(text, reply_markup=markup)
 
 
@@ -135,7 +148,7 @@ async def _send_family(message: Message, session: AsyncSession, family: Space, t
     rep = await reports.build_report(session, family, period)
     await message.answer(
         f"👨‍👩‍👧 {family.name}\n\n"
-        + await pipeline.budget_text(session, family, t)
+        + await replies.budget_text(session, family, t)
         + "\n\n"
         + formatting.report(rep, t, base_currency=family.base_currency, today=today)
     )
@@ -200,6 +213,7 @@ def create_router() -> Router:
     router.callback_query.register(on_family, FamilyCb.filter())
     router.message.register(cmd_export, Command("export"))
     router.message.register(cmd_budget, Command("budget"))
+    router.message.register(cmd_debts, Command("debts"))
     router.message.register(cmd_help, Command("help"))
     router.message.register(cmd_currency, Command("currency"))
     return router

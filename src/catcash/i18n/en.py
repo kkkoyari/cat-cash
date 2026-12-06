@@ -57,6 +57,30 @@ CATEGORY_NAMES = {
     "refunds": "Refunds",
     "interest": "Interest & cashback",
     "other_income": "Other income",
+    "cushion": "Emergency fund",
+    "savings": "Savings",
+    "investments": "Investments",
+    # catalog (specs/v2 В9)
+    "pets": "Pets",
+    "kids": "Kids",
+    "education": "Education",
+    "clothes": "Clothes",
+    "beauty": "Beauty",
+    "sport": "Sports",
+    "travel": "Travel",
+    "telecom": "Phone and internet",
+    "utilities": "Utilities",
+    "rent": "Rent",
+    "car": "Car",
+    "electronics": "Electronics",
+    "hobby": "Hobbies",
+    "charity": "Charity",
+    "taxes": "Taxes and fees",
+    "loans": "Loans",
+    "alcohol": "Alcohol",
+    "tobacco": "Tobacco",
+    "insurance": "Insurance",
+    "courses": "Courses",
 }
 
 # --- help and onboarding ---
@@ -66,7 +90,7 @@ RECORD_EXAMPLES = (
     "• groceries 34 yesterday\n"
     "• 50 lari khinkali\n"
     "• +5000 salary — income\n"
-    "• +200 groceries — top up a category from the extra balance\n"
+    "• +200 groceries — raise a category budget for this month\n"
     "• how much did we spend on taxis in September?"
 )
 
@@ -87,46 +111,58 @@ HELP = (
 
 START_AGAIN = f"Your personal budget is all set.\n\n{HELP}"
 
-ASK_CURRENCY = (
-    "Hi! I'm CatCash 🐱 — I'll help you keep track of money.\n\n"
-    "Choose the currency of your personal budget:"
-)
+
+def onboarding_confirm(currency: str, tz: str, offset: str) -> str:
+    return (
+        "Hi! I'm CatCash 🐱 — I'll help you keep track of money.\n\n"
+        f"Currency: {currency}\nTime zone: {tz} ({offset})\n\nAll correct?"
+    )
+
+
+BTN_ALL_RIGHT = "✅ All correct"
+BTN_CHANGE_CURRENCY = "💱 Currency"
+BTN_CHANGE_TIMEZONE = "🕒 Time zone"
+ASK_CURRENCY = "Choose the currency of your personal budget:"
 CURRENCY_OTHER = "Other"
 ASK_CURRENCY_CODE = "Send me a three-letter currency code, e.g. KZT."
 BAD_CURRENCY_CODE = "That doesn't look like a currency code. I need three Latin letters, e.g. KZT."
 CURRENCY_LOCKED = "The currency can't be changed here anymore — use /settings."
 
 
-def currency_chosen(code: str) -> str:
-    return f"Personal budget currency: {code}"
-
-
-def ask_timezone(tz: str, offset: str) -> str:
-    return f"Is your time zone {tz} ({offset})?"
-
-
-TZ_YES = "✅ Yes"
-TZ_LIST = "Choose from a list"
 CHOOSE_TIMEZONE = "Choose your time zone:"
 SEND_LOCATION_HINT = "Or send your location — I'll figure out the time zone from it."
 SEND_LOCATION = "📍 Send location"
 LOCATION_UNKNOWN = "Couldn't get a time zone from that location. Please pick one from the list."
 
 
-def timezone_chosen(tz: str, offset: str) -> str:
-    return f"Time zone: {tz} ({offset})"
+def onboarding_summary(currency: str, tz: str, offset: str) -> str:
+    return f"Currency: {currency} · Time zone: {tz} ({offset}) ✅"
 
 
 ONBOARDING_DONE = (
-    f"All set! {RECORD_EXAMPLES}\n\n"
-    "You can set a budget per category in /settings — that's optional. "
-    "All commands are in the «/» menu left of the input field."
+    "All set! Send your first expense right now — e.g. «coffee 3». A voice note works too 🎤"
+)
+FIRST_RECORD_TIPS = (
+    "First record saved 🎉 What else I can do:\n"
+    "• +5000 salary — income\n"
+    "• a voice message — also a record\n"
+    "• «how much did I spend on cafes this month?» — a question\n"
+    "• /budget — this month's budget, /settings — category limits\n"
+    "Fix or delete a record with the buttons under it."
 )
 
-GROUP_WELCOME = (
-    "Hi! I'm CatCash 🐱 — I'll keep this chat's shared budget.\n\n"
-    f"{RECORD_EXAMPLES}\n\n"
-    "Currency, time zone and category budgets are in /settings, language — /lang."
+
+def group_confirm(currency: str, tz: str, offset: str) -> str:
+    """Group onboarding (specs/v2 В22): guessed from whoever added the bot, buttons change it."""
+    return (
+        "Hi! I'm CatCash 🐱 — I keep this chat's shared budget.\n\n"
+        f"Currency: {currency}\nTime zone: {tz} ({offset})\n\nAll correct?"
+    )
+
+
+GROUP_DONE = (
+    "Done! Send expenses right here — «taxi 12», «groceries 34 yesterday» — or as voice notes 🎤\n"
+    "Send your first expense right now! Settings — /settings."
 )
 
 # --- language (SPEC 16) ---
@@ -142,6 +178,8 @@ KEYBOARD_REMOVED = "🐱 I removed the bottom buttons — all commands are in th
 # Telegram command menu (set_my_commands)
 COMMANDS_PRIVATE = (
     ("budget", "This month's budget"),
+    ("balance", "Reconcile the balance"),
+    ("debts", "Who owes whom"),
     ("report", "Report for a period"),
     ("last", "Recent records"),
     ("family", "Family budget"),
@@ -153,6 +191,8 @@ COMMANDS_PRIVATE = (
 )
 COMMANDS_GROUP = (
     ("budget", "This month's budget"),
+    ("balance", "Reconcile the balance"),
+    ("debts", "Who owes whom"),
     ("report", "Report for a period"),
     ("last", "Recent records"),
     ("export", "CSV export"),
@@ -188,7 +228,9 @@ TOPIC_GROUP_ONLY = "/set_topic works in a group with topics."
 NOT_YOUR_BUDGET = "This isn't your budget"
 UNCLEAR = "Didn't get that — try something like «taxi 12»."
 TOO_LONG = "That message is too long — send the expense briefly, e.g. «taxi 12»."
-WAIT = "⏳ I'll record it a bit later"
+WAIT = "⏳ Parsing is delayed, I'll record it a bit later"
+PROGRESS = "⏳ Recording…"
+PROGRESS_VOICE = "🎤 Listening…"
 PARSE_FAILED = "Couldn't make sense of it, please send it again"
 CORRECTION_FAILED = "Couldn't make sense of the fix — please try again."
 TYPE_CHANGE = "A record's type can't be changed. Delete it with «🗑 Delete» and send a new one."
@@ -205,6 +247,11 @@ RATE_LIMITED = "Too many messages in a row — give me a minute. I'm skipping th
 NO_AMOUNT = "Couldn't find an amount — try something like «taxi 12»"
 TOO_BIG = "The amount is over 10,000,000 — please double-check and send it again."
 WHICH_CATEGORY = "Which category should I top up?"
+HOW_MUCH = "How much?"
+BTN_ANSWER_EXPENSE = "💸 Expense"
+BTN_ANSWER_INCOME = "💰 Income"
+BTN_ANSWER_SAVING = "🏦 Savings"
+BTN_ANSWER_DEBT = "🤝 Debt"
 TOO_OLD = "I can only record expenses from the last year"
 MULTIPLE = "Please send one expense per message"
 
@@ -228,8 +275,45 @@ def split_not_saved(lines: list[str]) -> str:
 
 # --- cards (SPEC 8.4–8.7) ---
 INCOME = "💰 Income"
-EXTRA_BALANCE = "Extra balance"
-EXTRA_NEGATIVE = "⚠ The extra balance went negative"
+BALANCE = "Balance"
+
+
+# --- balance reconciliation (specs/v2 В19) ---
+BALANCE_PROMPT = "How much money do you have right now — on all accounts and in cash?"
+BALANCE_PLACEHOLDER = "1,520"
+BALANCE_BAD_AMOUNT = "I didn't get the amount. Send a number, e.g. 1520."
+BALANCE_MATCHES = "The balance matches ✅"
+BALANCE_NOTE = "balance check"
+RECONCILE_CANCELLED = "Reconciliation cancelled — nothing recorded."
+BTN_ADJUST_ONLY = "⚖ Just fix the balance"
+BTN_RECONCILE = "⚖ Reconcile balance"
+ADJUSTMENT_NO_EDIT = "A balance fix can't be edited — delete it and reconcile again."
+
+
+def reconcile_question(current: str, target: str, diff: str, more: bool) -> str:
+    if more:
+        return (
+            f"The bot has {current}, you have {target} — {diff} more.\n\n"
+            "If it's income you didn't record, record it as income.\n"
+            "If you just want the balance to match, fix it: it won't show up in income."
+        )
+    return (
+        f"The bot has {current}, you have {target} — {diff} less.\n\n"
+        "If it's spending you didn't record, record it as an expense.\n"
+        "If you just want the balance to match, fix it: it won't show up in expenses."
+    )
+
+
+def as_income(diff: str) -> str:
+    return f"💰 Record income {diff}"
+
+
+def as_expense(diff: str) -> str:
+    return f"💸 Record expense {diff}"
+
+
+def adjusted(change: str) -> str:
+    return f"⚖ Balance fixed: {change}"
 
 
 def edited_by(name: str) -> str:
@@ -244,8 +328,12 @@ def allocation_head(original: str, category: str, month: int, author: str) -> st
     return f"➕ {original} → {category} for {MONTHS_NOMINATIVE[month - 1]} — {author}"
 
 
-def allocation_budget(budget: str, extra: str) -> str:
-    return f"   Category budget: {budget} · Extra balance: {extra}"
+def allocation_budget(budget: str, balance: str) -> str:
+    return f"   Category budget: {budget} · Balance: {balance}"
+
+
+def budget_over_balance(value: str) -> str:
+    return f"⚠ The budget exceeds the balance by {value}"
 
 
 def allocation_deleted(name: str) -> str:
@@ -261,16 +349,21 @@ def limit_alert(category: str, spent: str, budget: str, pct: int, over: bool) ->
     return f"🔴 Over the limit: {head}" if over else f"⚠ {head}"
 
 
-def alert_hint(suggestion: str, category: str, extra: str) -> str:
-    return (
-        f"You can top it up from the extra balance: «+{suggestion} {category}». "
-        f"Extra balance: {extra}."
-    )
+def alert_hint(suggestion: str, category: str, balance: str) -> str:
+    return f"You can raise the budget: «+{suggestion} {category}». Balance: {balance}."
 
 
 # --- /budget, month summary, template ---
-def budget_head(month: int, period: str, total: str) -> str:
-    return f"{MONTHS_GENITIVE[month - 1]} budget ({period}): {total}"
+def budget_head(month: int, period: str, total: str, balance: str) -> str:
+    return f"{MONTHS_GENITIVE[month - 1]} budget ({period}): {total} · Balance: {balance}"
+
+
+def coverage_ok(planned: str) -> str:
+    return f"Left in the plan: {planned} — the balance covers it ✅"
+
+
+def coverage_short(value: str) -> str:
+    return f"⚠ The balance falls short of the plan: −{value}"
 
 
 def budget_not_set(month: int, period: str) -> str:
@@ -297,8 +390,8 @@ def forecast(value: str) -> str:
     return f"Month-end forecast: ~{value}"
 
 
-def extra_balance(value: str) -> str:
-    return f"Extra balance: {value}"
+def balance(value: str) -> str:
+    return f"Balance: {value}"
 
 
 SET_BUDGET_HINT = "Set a budget per category — /settings → Budget."
@@ -312,12 +405,12 @@ def summary_head_no_budget(month: int, spent: str) -> str:
     return f"📊 {MONTHS_GENITIVE[month - 1]} wrap-up: spent {spent}."
 
 
-def summary_leftover(leftover: str, extra: str) -> str:
-    return f"The {leftover} left over went to the extra balance → {extra}."
+def summary_leftover(leftover: str) -> str:
+    return f"{leftover} left over."
 
 
-def summary_overspend(overspend: str, extra: str) -> str:
-    return f"The {overspend} overspend came out of the extra balance → {extra}."
+def summary_overspend(overspend: str) -> str:
+    return f"Overspent by {overspend}."
 
 
 def next_budget(month: int, total: str) -> str:
@@ -329,7 +422,7 @@ def next_budget_not_set(month: int) -> str:
 
 
 TEMPLATE_EMPTY = "The budget template is empty so far."
-TEMPLATE_HEAD = "Budget template (applies from next month):"
+TEMPLATE_HEAD = "Budget template (already applies this month):"
 
 
 def total(value: str) -> str:
@@ -434,7 +527,13 @@ RATES_NOT_READY = "Exchange rates aren't loaded yet — try again in a couple of
 
 
 def settings_menu(
-    name: str, base: str, tz: str, month_start_day: int, alerts: list[int], weekly: bool
+    name: str,
+    base: str,
+    tz: str,
+    month_start_day: int,
+    alerts: list[int],
+    weekly: bool,
+    reminder: str | None = None,
 ) -> str:
     thresholds = ", ".join(f"{t}%" for t in alerts) or "off"
     return (
@@ -444,6 +543,7 @@ def settings_menu(
         f"Month starts on day: {month_start_day}\n"
         f"Alerts: {thresholds}\n"
         f"Weekly report: {'on' if weekly else 'off'}\n"
+        f"Reminder: {reminder or 'off'}\n"
         f"Language: English"
     )
 
@@ -475,12 +575,29 @@ TEMPLATE_PROMPT = (
     "Groceries 400\n"
     "Transport 100\n"
     "Amounts can be added up: «Groceries 100+50+200».\n"
-    "It replaces the current one and applies from next month. "
+    "It replaces the current one and applies to this month right away. "
     "To clear the template — «clear»."
 )
 TEMPLATE_PLACEHOLDER = "Groceries 400"
-TEMPLATE_CLEARED = "Budget template cleared — from next month there will be no category budgets."
+BUDGET_SUGGEST_HEAD = "📊 A budget based on your spending — monthly average:"
+BUDGET_SUGGEST_ASK = "Save it as your budget? It takes effect this month right away."
+BTN_SAVE_BUDGET = "✅ Save"
+BTN_EDIT_BUDGET = "✏ Edit"
+BUDGET_SUGGEST_GONE = "This suggestion is out of date."
+BUDGET_SUGGEST_LATER = "OK, I won't suggest it for a month. You can set a budget in /settings."
+TEMPLATE_EDIT_PROMPT = (
+    "Edit the template and send it as a reply to this message — one category per line:"
+)
+TEMPLATE_CLEARED = "Budget template cleared — there are no category budgets now."
 TEMPLATE_NOTHING = "Found no category with an amount. Format: «Groceries 400», one per line."
+
+
+def category_left(category: str, left: str, budget: str) -> str:
+    return f"{category}: {left} left of {budget}"
+
+
+def category_over(category: str, over: str, budget: str) -> str:
+    return f"{category}: over by {over} (budget {budget})"
 
 
 def template_errors(lines: list[str]) -> str:
@@ -497,29 +614,33 @@ BTN_ALERTS = "🔔 Alerts"
 BTN_WEEKLY = "🗓 Weekly report"
 BTN_ADD = "➕ Expense category"
 BTN_ADD_INCOME = "➕ Income category"
+BTN_ADD_FUND = "➕ Savings fund"
 BTN_RENAME = "✏ Rename"
 BTN_ARCHIVE = "🗄 Archive"
 BTN_BACK = "↩ Back"
-CHOOSE_MONTH_DAY = "Which day does the budget month start on? Applies from next month."
+CHOOSE_MONTH_DAY = "Which day does the budget month start on? The change applies right away."
 CHOOSE_CATEGORY = "Choose a category:"
 ASK_CATEGORY_NAME = "Send the new category's name, emoji welcome: «🐱 Cat»"
 ASK_CATEGORY_RENAME = "Send the new name, emoji welcome: «🐱 Cat»"
 CATEGORY_PLACEHOLDER = "🐱 Cat"
 ASK_ALERTS = "Send thresholds in percent, comma-separated, e.g. «80, 100». No alerts — «none»."
-FROM_NEXT_PERIOD = "Applies from next month."
 
 
-def timezone_set(tz: str) -> str:
-    return f"Time zone: {tz}. {FROM_NEXT_PERIOD}"
+def timezone_set(tz: str, period: str) -> str:
+    return f"Time zone: {tz}. Current budget month: {period}."
 
 
-def month_day_set(day: int) -> str:
-    return f"Month starts on day {day}. {FROM_NEXT_PERIOD}"
+def month_day_set(day: int, period: str) -> str:
+    return f"Month starts on day {day}. Current budget month: {period}, then from day {day}."
 
 
-def categories_list(expense: list[str], income: list[str], archived: int) -> str:
+def categories_list(
+    expense: list[str], income: list[str], archived: int, savings: list[str] | None = None
+) -> str:
     text = "Expense categories:\n" + "\n".join(expense)
     text += "\n\nIncome categories:\n" + "\n".join(income)
+    if savings:
+        text += "\n\nSavings funds:\n" + "\n".join(savings)
     if archived:
         text += f"\n\nArchived: {archived}"
     return text
@@ -533,6 +654,22 @@ def category_renamed(label: str) -> str:
     return f"The category is now called {label}"
 
 
+BTN_FROM_CATALOG = "📚 From the catalog"
+CHOOSE_FROM_CATALOG = "Which category should I turn on?"
+CATALOG_EMPTY = "No more categories in the catalog."
+BTN_ENABLE_CATEGORY = "✅ Turn on"
+BTN_NO_THANKS = "No, thanks"
+
+
+def suggest_category(label: str) -> str:
+    """Card line: the model picked a hidden catalog category (specs/v2 В9)."""
+    return f"💡 Looks like {label} — turn this category on?"
+
+
+def category_enabled(label: str) -> str:
+    return f"{label} is on."
+
+
 def category_archived(label: str) -> str:
     return f"{label} is archived. Old records stay in it."
 
@@ -541,6 +678,20 @@ def alerts_set(values: list[int]) -> str:
     if not values:
         return "Alerts are off."
     return "Alerts: " + ", ".join(f"{v}%" for v in values)
+
+
+BTN_REMINDER = "🔔 Reminder"
+BTN_OFF = "Off"
+CHOOSE_REMINDER = "When should I remind you if nothing was recorded that day?"
+REMINDER_TEXT = "Nothing recorded today — any spending?"
+
+
+def reminder_set(at: str | None) -> str:
+    return (
+        f"Reminder: every evening at {at} if there are no records that day."
+        if at
+        else ("Reminder is off.")
+    )
 
 
 def weekly_set(enabled: bool) -> str:
@@ -577,3 +728,106 @@ PERIOD_HELP = (
     "Didn't get the period. Examples: /report, /report week, /report last month, "
     "/report september, /report 2026-09"
 )
+
+
+# --- savings (specs/v2 В5) ---
+NO_FUNDS = "No savings funds — add one in /settings → Categories."
+
+
+def saving_out(original: str, fund: str) -> str:
+    return f"🏦 {original} → {fund}"
+
+
+def saving_in(original: str, fund: str) -> str:
+    return f"🏦 {original} ← {fund}"
+
+
+def saving_interest(value: str, category: str) -> str:
+    return f"+ {value} above the fund — income {category}"
+
+
+def fund_line(fund: str, balance: str) -> str:
+    return f"In the fund: {fund} · Balance: {balance}"
+
+
+def funds(items: str) -> str:
+    return f"Savings: {items}"
+
+
+NO_SAVINGS = "No savings yet. To put money aside, write: “put 5000 into emergency fund”."
+
+
+def savings_total(value: str) -> str:
+    return f"🏦 Savings: {value}"
+
+
+def balance_answer(value: str) -> str:
+    return f"💰 Balance: {value}"
+
+
+def transfer(original: str, source: str, target: str) -> str:
+    return f"🔁 {original}: {source} → {target}"
+
+
+def fund_short(fund: str, available: str) -> str:
+    return f"The {fund} fund has only {available} — can't move more."
+
+
+# --- debts (specs/v2 В6) ---
+DEBT_WHO = "Who is the debt with?"
+DEBT_DIRECTION = "Did you lend or borrow?"
+NO_DEBTS = "No debts"
+EDIT_BY_REPLY = "Reply to the card with a fix, e.g. «not 50, but 30»."
+
+
+def debt_lent(original: str) -> str:
+    return f"🤝 Lent {original}"
+
+
+def debt_repaid_to_me(original: str) -> str:
+    return f"🤝 Paid back to you {original}"
+
+
+def debt_borrowed(original: str) -> str:
+    return f"🤝 Borrowed {original}"
+
+
+def debt_repaid_by_me(original: str) -> str:
+    return f"🤝 Paid back {original}"
+
+
+def owes_you(name: str, value: str) -> str:
+    return f"{name}: owes you {value}"
+
+
+def you_owe(name: str, value: str) -> str:
+    return f"{name}: you owe {value}"
+
+
+def settled(name: str) -> str:
+    return f"{name}: settled ✅"
+
+
+def owed_to_you(items: str) -> str:
+    return f"Owed to you: {items}"
+
+
+def you_owe_list(items: str) -> str:
+    return f"You owe: {items}"
+
+
+# --- card edit menu (specs/v2 В7) ---
+BTN_EDIT_TYPE = "Type"
+BTN_EDIT_CATEGORY = "Category"
+BTN_EDIT_AMOUNT = "Amount"
+BTN_EDIT_CURRENCY = "Currency"
+BTN_DONE = "↩ Done"
+BTN_BACK_EDIT = "↩ Back"
+BTN_NEW_CATEGORY = "➕ New category"
+BTN_TO_BUDGET = "➕ To category budget"
+BTN_OTHER_CURRENCY = "Other"
+ASK_NEW_AMOUNT = "New amount?"
+ASK_NEW_CURRENCY = "Three-letter currency code, e.g. USD"
+BAD_AMOUNT = "I didn't get the amount. Send a number, e.g. 1100 or 100+50."
+DEBT_NAME_PLACEHOLDER = "Sam"
+CANNOT_TO_BUDGET = "This record can't become a budget top-up."

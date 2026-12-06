@@ -1,4 +1,4 @@
-"""Этап 4: бюджет, добавки, экстра-баланс, алерты, закрытие месяца (SPEC 6.1, 8.5, 8.7, 10, 12)."""
+"""Этап 4: бюджет, добавки, баланс, алерты, закрытие месяца (SPEC 6.1, 8.5, 8.7, 10, 12)."""
 
 import itertools
 from datetime import UTC, datetime, timedelta
@@ -66,8 +66,8 @@ class Ledger:
             source_message_id=next(self._ids), inbound_message_id=None, now=now,
         )  # fmt: skip
 
-    async def extra(self) -> Decimal:
-        return await budgets.extra_balance(self.session, self.space.id)
+    async def balance(self) -> Decimal:
+        return await budgets.balance(self.session, self.space.id)
 
     def category_id(self, name: str) -> int:
         return self.catalog.by_name(name).id
@@ -82,25 +82,27 @@ async def test_spec_12_scenario(session):
     book = Ledger(session, space, user, catalog)
     food, taxi = book.category_id("Продукты"), book.category_id("Транспорт")
 
-    # шаблон меняется в октябре — действует с ноября
-    await budgets.replace_template(session, space, {food: Decimal(40000), taxi: Decimal(10000)})
-    october = await budgets_repo.get_open_period(session, space.id)
-    assert await budgets_repo.limits_by_category(session, space.id, october.id) == {}
-
     # доход
     await book.record("income", 100000, msk(2026, 10, 10, 12))
-    assert await book.extra() == Decimal(100000)
+    assert await book.balance() == Decimal(100000)
 
     # закрытие октября: бюджета не было, трат не было
     roll = await budgets.roll_period(session, space, msk(2026, 11, 1, 0, 5))
-    assert (roll.closed.budget_total, roll.closed.leftover, roll.next_budget) == (0, 0, 50000)
+    assert (roll.closed.budget_total, roll.closed.leftover, roll.next_budget) == (0, 0, 0)
     assert await budgets.roll_period(session, space, msk(2026, 11, 1, 1, 5)) is None  # идемпотентно
     november = roll.opened
 
-    # добавка из экстра-баланса
+    # шаблон задан 1 ноября — сразу действует в ноябре (specs/v2 В3)
+    await budgets.replace_template(
+        session, space, {food: Decimal(40000), taxi: Decimal(10000)}, msk(2026, 11, 1, 9)
+    )
+    limits = await budgets_repo.limits_by_category(session, space.id, november.id)
+    assert limits == {food: Decimal("40000.00"), taxi: Decimal("10000.00")}
+
+    # добавка увеличивает бюджет категории, но не меняет баланс (specs/v2 В4)
     allocation = await book.allocate(2000, "Продукты", msk(2026, 11, 5, 12))
     assert allocation.budget_period_id == november.id
-    assert await book.extra() == Decimal(98000)
+    assert await book.balance() == Decimal(100000)
     budget, _ = await budgets.category_status(session, space, november, food)
     assert budget == Decimal(42000)
 
@@ -115,32 +117,36 @@ async def test_spec_12_scenario(session):
     assert (alert.threshold, alert.pct) == (100, 120)
     events = (await session.scalars(select(AlertEvent.threshold_pct))).all()
     assert sorted(events) == [80, 80, 100]
+    # по плану осталось 7 400 в продуктах; перерасход транспорта план не уменьшает
+    summary = await budgets.period_summary(session, space, november)
+    assert summary.planned_left == Decimal(7400)
+    assert await book.balance() == Decimal(53400)
 
-    # закрытие ноября: бюджет 52 000, потрачено 46 600, остаток 5 400 → экстра 103 400
+    # закрытие ноября: бюджет 52 000, потрачено 46 600, остаток 5 400; баланс — только движения
     roll = await budgets.roll_period(session, space, msk(2026, 12, 1, 0, 5))
     assert (roll.closed.budget_total, roll.closed.spent_total) == (52000, 46600)
     assert roll.closed.leftover == Decimal(5400)
-    assert roll.extra_balance == await book.extra() == Decimal(103400)
+    assert roll.balance == await book.balance() == Decimal(53400)
     await session.refresh(november)
     assert (november.status, november.leftover_snapshot) == ("closed", Decimal("5400.00"))
 
-    # перерасход в декабре: −10 000 списывается с экстра-баланса
+    # перерасход в декабре: бюджет 50 000, потрачено 60 000; баланс уходит в минус
     await book.record("expense", 60000, msk(2026, 12, 5, 12), "Продукты")
     roll = await budgets.roll_period(session, space, msk(2027, 1, 1, 0, 5))
     assert roll.closed.leftover == Decimal(-10000)
-    assert await book.extra() == Decimal(93400)
+    assert await book.balance() == Decimal(-6600)
 
-    # трата задним числом в закрытый ноябрь сразу меняет экстра-баланс
+    # трата задним числом в закрытый ноябрь сразу меняет баланс
     late = await book.record("expense", 1000, msk(2026, 11, 15, 12), "Продукты",
                              now=msk(2027, 1, 2, 12))  # fmt: skip
     assert late.spent_at == msk(2026, 11, 15, 12)
-    assert await book.extra() == Decimal(92400)
+    assert await book.balance() == Decimal(-7600)
 
-    # удаление траты возвращает баланс; удаление ноябрьской добавки его не меняет
+    # удаление траты возвращает баланс; удаление добавки его не меняет
     await records.soft_delete(session, space, late, user.id, msk(2027, 1, 2, 13))
-    assert await book.extra() == Decimal(93400)
+    assert await book.balance() == Decimal(-6600)
     await records.delete_allocation(session, space, allocation, msk(2027, 1, 2, 14))
-    assert await book.extra() == Decimal(93400)
+    assert await book.balance() == Decimal(-6600)
 
 
 # --- через бота ---
@@ -199,7 +205,7 @@ async def test_allocation_card_and_delete(env):
 
     assert env.sent[-1].splitlines() == [
         f"➕ 2{NBSP}000 RUB → 🛒 Продукты на {month} — Герман",
-        f"   Бюджет категории: 42{NBSP}000 RUB · Экстра-баланс: 48{NBSP}000 RUB",
+        f"   Бюджет категории: 42{NBSP}000 RUB · Баланс: 50{NBSP}000 RUB",
     ]
     allocation = await env.session.scalar(select(BudgetAllocation))
     assert allocation.bot_message_id is not None
@@ -223,7 +229,8 @@ async def test_allocation_correction_by_reply(env):
     await env.session.refresh(allocation)
     assert allocation.base_amount == Decimal("3000.00")
     assert f"Бюджет категории: 43{NBSP}000 RUB" in env.sent[-1]
-    assert "⚠ Экстра-баланс ушёл в минус" in env.sent[-1]
+    # доходов нет: баланс 0, а по плану ещё 43 000 (specs/v2 В4)
+    assert f"⚠ Бюджет больше баланса на 43{NBSP}000 RUB" in env.sent[-1]
 
 
 async def test_alerts_sent_once_per_threshold(env):
@@ -256,14 +263,16 @@ async def test_budget_template_via_settings(env):
     text = "Продукты 40000\nТранспорт 10 000\nКосмос 5"
     await env.feed(env.upd.message(HUMAN, text, reply_to_bot=prompt_id))
     reply = env.sent[-1].splitlines()
-    assert reply[0] == "Шаблон бюджета (действует со следующего месяца):"
+    assert reply[0] == texts.TEMPLATE_HEAD
     assert f"Итого: 50{NBSP}000 RUB" in reply
     assert reply[-1] == "• Космос 5"
     assert len(env.llm.calls) == 1  # шаблон не ушёл в разбор трат
     defaults = await budgets_repo.list_defaults(env.session, space.id)
     assert sorted(defaults.values()) == [Decimal("10000.00"), Decimal("40000.00")]
+    # шаблон сразу действует в текущем месяце (specs/v2 В3)
     period = await budgets_repo.get_open_period(env.session, space.id)
-    assert await budgets_repo.limits_by_category(env.session, space.id, period.id) == {}
+    limits = await budgets_repo.limits_by_category(env.session, space.id, period.id)
+    assert sorted(limits.values()) == [Decimal("10000.00"), Decimal("40000.00")]
 
 
 async def test_budget_command(env):
@@ -273,10 +282,14 @@ async def test_budget_command(env):
     await env.feed(env.upd.message(HUMAN, "продукты 10000"))
     await env.feed(env.upd.message(HUMAN, "/budget"))
     lines = env.sent[-1].splitlines()
-    assert lines[0].startswith("Бюджет ") and lines[0].endswith(f": 40{NBSP}000 RUB")
-    assert lines[1] == f"🛒 Продукты: 40{NBSP}000 · 100% · потрачено 10{NBSP}000 (25%)"
-    # расходы открытого месяца уйдут в экстра-баланс только при его закрытии (SPEC 6.1)
-    assert lines[-1] == "Экстра-баланс: 0 RUB"
+    assert lines[0].startswith("Бюджет ")
+    assert lines[0].endswith(f": 40{NBSP}000 RUB · Баланс: −10{NBSP}000 RUB")
+    # с третьего дня месяца к строке добавляется прогноз «📈 ~…» — от даты прогона не зависим
+    assert lines[1].startswith(f"🛒 Продукты: 40{NBSP}000 · 100% · потрачено 10{NBSP}000 (25%)")
+    # по плану ещё 30 000, а баланс −10 000 (specs/v2 В4)
+    assert f"⚠ Баланса не хватает на план: −40{NBSP}000 RUB" in lines
+    [[button]] = env.bot.session.last_markup().inline_keyboard
+    assert button.text == texts.BTN_RECONCILE
 
 
 async def test_period_roll_job_sends_summary_once(env, session):
@@ -284,7 +297,7 @@ async def test_period_roll_job_sends_summary_once(env, session):
     food = await session.scalar(
         select(Category).where(Category.space_id == space.id, Category.name == "Продукты")
     )
-    await budgets.replace_template(session, space, {food.id: Decimal(30000)})
+    await budgets.replace_template(session, space, {food.id: Decimal(30000)}, datetime.now(UTC))
     # открытый период «закончился» час назад
     await session.execute(
         update(BudgetPeriod)

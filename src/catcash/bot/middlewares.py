@@ -1,6 +1,7 @@
 """Middlewares: сессия БД на апдейт и контекст пользователя/спейса (SPEC 8.1)."""
 
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -18,7 +19,7 @@ from catcash.bot import keyboards
 from catcash.bot.callback_data import TopicCb
 from catcash.config import Settings
 from catcash.db.models import Space, User
-from catcash.services import context, spaces, topics
+from catcash.services import context, events, spaces, timeutil, topics
 from catcash.services.spaces import SpaceDefaults
 
 log = logging.getLogger(__name__)
@@ -47,6 +48,9 @@ SERVICE_CONTENT_TYPES = {
     ContentType.FORUM_TOPIC_REOPENED,
 }
 MIGRATION_CONTENT_TYPES = {ContentType.MIGRATE_TO_CHAT_ID, ContentType.MIGRATE_FROM_CHAT_ID}
+
+COMMAND_RE = re.compile(r"/([a-z_]{1,32})(?:@\w+)?(?:\s|$)")
+CALLBACK_PART_RE = re.compile(r"[a-z_]{1,32}")
 
 # Просьба выбрать топик — не чаще раза в 10 минут на группу, чтобы не спамить во все топики.
 TOPIC_ASK_INTERVAL_SECONDS = 600
@@ -146,10 +150,13 @@ class ContextMiddleware(BaseMiddleware):
         t = texts_for(ctx.user, ctx.space, chat)
         if ctx.space_created and ctx.space is not None:
             log.info("family space created from message", extra={"space_id": ctx.space.id})
-            await bot.send_message(
+            space = ctx.space
+            offset = timeutil.utc_offset_label(space.timezone)
+            await bot.send_message(  # «Всё верно?» с кнопками, как при добавлении (v2 В22)
                 chat.id,
-                t.GROUP_WELCOME,
+                t.group_confirm(space.base_currency, space.timezone, offset),
                 message_thread_id=topics.send_thread(thread),
+                reply_markup=keyboards.onboarding_confirm(t),
             )
         if ctx.space is not None and ctx.space.type == "family":
             if not await self._in_work_topic(event, chat, thread, ctx.space, session, bot):
@@ -199,3 +206,42 @@ class ContextMiddleware(BaseMiddleware):
             )
         except TelegramAPIError:  # топик закрыт или у бота нет прав писать в него
             log.info("topic ask not sent", extra={"chat_id": chat_id})
+
+
+def usage_event(event: TelegramObject) -> tuple[str, dict[str, str]] | None:
+    """Команда или кнопка → событие аналитики. Только имя команды и префикс/действие кнопки:
+    ни аргументов команды, ни значений из callback_data (id, коды) — specs/v2.md, В16.
+    """
+    if isinstance(event, Message) and event.text:
+        match = COMMAND_RE.match(event.text.lower())
+        return ("command", {"command": match.group(1)}) if match else None
+    if isinstance(event, CallbackQuery) and event.data:
+        prefix, _, rest = event.data.partition(":")
+        props = {"prefix": prefix[:16]}
+        action = rest.split(":", 1)[0]
+        if CALLBACK_PART_RE.fullmatch(action):
+            props["action"] = action
+        return "button", props
+    return None
+
+
+class EventsMiddleware(BaseMiddleware):
+    """Пишет в events команды и нажатия кнопок (specs/v2.md, В16).
+
+    Inner-middleware: срабатывает только для апдейтов, которые нашли хендлер, и в той же
+    транзакции — если хендлер упал, события нет.
+    """
+
+    async def __call__(self, handler: Handler, event: TelegramObject, data: dict[str, Any]) -> Any:
+        result = await handler(event, data)
+        usage = usage_event(event)
+        if usage is not None:
+            user: User | None = data.get("user")
+            space: Space | None = data.get("space")
+            name, props = usage
+            await events.track(
+                data["session"], name,
+                user_id=user.id if user else None, space_id=space.id if space else None,
+                **props,
+            )  # fmt: skip
+        return result

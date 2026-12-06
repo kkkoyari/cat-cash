@@ -25,7 +25,7 @@ class Alert:
     spent: Decimal
     pct: int
     suggestion: Decimal  # сумма для подсказки «+N категория»
-    extra_balance: Decimal
+    balance: Decimal
     forecast: Decimal | None = None  # для алерта по темпу
 
 
@@ -71,7 +71,7 @@ async def check(
         spent=spent,
         pct=int(pct),
         suggestion=suggestion(budget, spent),
-        extra_balance=await budgets.extra_balance(session, space.id),
+        balance=await budgets.balance(session, space.id),
     )
 
 
@@ -104,6 +104,6 @@ async def _pace(
         spent=spent,
         pct=int(spent / budget * 100),
         suggestion=suggestion(budget, forecast),
-        extra_balance=await budgets.extra_balance(session, space.id),
+        balance=await budgets.balance(session, space.id),
         forecast=forecast,
     )

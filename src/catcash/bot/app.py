@@ -6,7 +6,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from catcash.bot import menu
 from catcash.bot.handlers import (
+    balance,
+    budget_suggest,
     callbacks,
+    card_edit,
     commands,
     edits,
     lang,
@@ -16,7 +19,7 @@ from catcash.bot.handlers import (
     topics,
 )
 from catcash.bot.handlers import settings as settings_handlers
-from catcash.bot.middlewares import ContextMiddleware, DbSessionMiddleware
+from catcash.bot.middlewares import ContextMiddleware, DbSessionMiddleware, EventsMiddleware
 from catcash.bot.pipeline import Deps
 from catcash.config import Settings
 from catcash.db.session import create_engine, create_sessionmaker
@@ -39,6 +42,9 @@ def build_dispatcher(
     context = ContextMiddleware()
     for observer in (dp.message, dp.edited_message, dp.callback_query):
         observer.outer_middleware(context)
+    usage = EventsMiddleware()  # команды и кнопки → events (specs/v2.md, В16)
+    dp.message.middleware(usage)
+    dp.callback_query.middleware(usage)
     # Порядок важен: membership ловит служебные сообщения миграции; topics — выбор топика
     # (ссылку на топик messages принял бы за запись); start — онбординг и ввод
     # через pending_inputs (как и settings); edits — reply на карточку раньше, чем messages
@@ -50,6 +56,9 @@ def build_dispatcher(
         lang.create_router(),
         commands.create_router(),
         settings_handlers.create_router(),
+        balance.create_router(),
+        budget_suggest.create_router(),
+        card_edit.create_router(),
         edits.create_router(),
         callbacks.create_router(),
         messages.create_router(),

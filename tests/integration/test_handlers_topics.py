@@ -72,7 +72,7 @@ async def test_bot_added_to_forum_asks_for_topic(env):
     await env.feed(env.upd.my_chat_member(HUMAN, FORUM, "left", "member"))
 
     welcome, ask = env.requests
-    assert welcome.text == texts.GROUP_WELCOME and welcome.message_thread_id is None
+    assert "веду общий бюджет этого чата" in welcome.text and welcome.message_thread_id is None
     assert ask.text == texts.TOPIC_ASK and ask.message_thread_id is None  # в General
     assert ask.reply_markup.inline_keyboard[0][0].text == texts.BTN_TOPIC_HERE
     assert (await env.space()).topic_id is None
@@ -104,7 +104,7 @@ async def test_set_topic_then_only_that_topic_is_read(env):
     assert env.requests == [] and await env.inbound_count() == 0
 
     await env.feed(env.in_topic("такси 1200", 7))
-    [card] = env.requests
+    [card] = env.bot.session.visible()  # «Записываю…» в топике 7, правкой стало карточкой
     assert card.message_thread_id == 7 and card.text.startswith("✅")
     assert len(await env.txs()) == 1
 
@@ -188,7 +188,7 @@ async def test_plain_group_unchanged(env):
     group = Chat(id=-500, type="group", title="Семья")
     await env.feed(env.upd.my_chat_member(HUMAN, group, "left", "member"))
     [welcome] = env.requests
-    assert welcome.text == texts.GROUP_WELCOME
+    assert "веду общий бюджет этого чата" in welcome.text
     env.clear()
 
     await env.feed(env.upd.message(HUMAN, "такси 1200", chat=group))

@@ -1,5 +1,6 @@
 """Пост-обработка ответа модели (SPEC 7.4) на эталонных примерах 7.5."""
 
+import dataclasses
 from datetime import date
 from decimal import Decimal
 
@@ -42,9 +43,8 @@ GOLDEN = [
      ("record", Decimal("50000.00"), None, "Прочие доходы", None)),
     ("+50000 зарплата", dict(intent="income", amount=50000, category="Зарплата"),
      ("record", Decimal("50000.00"), None, "Зарплата", None)),
-    ("вернули долг 2000", dict(intent="income", amount=2000, category="Возвраты",
-                                note="возврат долга"),
-     ("record", Decimal("2000.00"), None, "Возвраты", None)),
+    ("вернули долг 2000", dict(intent="debt", amount=2000, direction="in"),
+     ("unclear", Decimal("2000.00"), None, None, None)),  # с кем долг — переспрос
     ("+2000 еда", dict(intent="allocate", amount=2000, category="Продукты"),
      ("allocation", Decimal("2000.00"), None, "Продукты", None)),
     ("кофе", dict(intent="unclear", clarification="Сколько стоил кофе?"),
@@ -151,3 +151,143 @@ def test_dialog_instruction():
     assert text.index('Пользователь: "кофе"') < text.index('Ты переспросил: "Сколько стоил кофе?"')
     assert 'Пользователь: "\\"300\\""' in text  # кавычки в тексте пользователя экранируются
     assert "разбери только его" in text
+
+
+def test_missing_amount_with_known_purpose_asks_only_how_much():
+    outcome = parser.postprocess(parsed(intent="expense", note="кофе", category="Кафе"), CTX)
+    assert (outcome.kind, outcome.reply) == ("unclear", texts.HOW_MUCH)
+    assert outcome.parsed.clarification_kind == "amount"
+
+
+FUNDS_CTX = dataclasses.replace(
+    CTX,
+    savings_categories=["Подушка безопасности", "Инвестиции"],
+    default_savings_category="Инвестиции",
+)
+
+
+def test_saving_defaults_fund_and_direction():
+    outcome = parser.postprocess(parsed(intent="saving", amount=5000), FUNDS_CTX)
+    assert outcome.kind == "record"
+    assert (outcome.parsed.category, outcome.parsed.direction) == ("Инвестиции", "out")
+    named = parser.postprocess(
+        parsed(intent="saving", amount=5000, category="подушка безопасности", direction="in"),
+        FUNDS_CTX,
+    )
+    assert (named.parsed.category, named.parsed.direction) == ("Подушка безопасности", "in")
+
+
+def test_debt_needs_name_and_direction():
+    no_name = parser.postprocess(parsed(intent="debt", amount=500, direction="out"), CTX)
+    assert (no_name.kind, no_name.reply) == ("unclear", texts.DEBT_WHO)
+    no_dir = parser.postprocess(parsed(intent="debt", amount=500, counterparty="Саня"), CTX)
+    assert (no_dir.kind, no_dir.reply) == ("unclear", texts.DEBT_DIRECTION)
+    ok = parser.postprocess(
+        parsed(intent="debt", amount=500, counterparty=" Саня ", direction="out",
+               category="Продукты"),
+        CTX,
+    )  # fmt: skip
+    assert (ok.kind, ok.parsed.counterparty, ok.parsed.category) == ("record", "Саня", None)
+
+
+def test_expense_drops_direction_and_counterparty():
+    outcome = parser.postprocess(
+        parsed(intent="expense", amount=100, direction="out", counterparty="Саня"), CTX
+    )
+    assert (outcome.parsed.direction, outcome.parsed.counterparty) == (None, None)
+
+
+def test_set_balance_allows_zero_and_asks_amount():
+    assert parser.postprocess(parsed(intent="set_balance", amount=0), CTX).kind == "set_balance"
+    missing = parser.postprocess(parsed(intent="set_balance"), CTX)
+    assert (missing.kind, missing.reply) == ("unclear", texts.HOW_MUCH)
+
+
+# --- каталог категорий (specs/v2 В9) ---
+CATALOG_CTX = dataclasses.replace(CTX, hidden_categories=["Питомцы", "Дети"])
+
+
+def test_hidden_category_goes_to_best_active_and_is_suggested():
+    outcome = parser.postprocess(
+        parsed(intent="expense", amount=900, category="Питомцы", note="корм",
+               category_candidates=["Продукты", "Другое"]),
+        CATALOG_CTX,
+    )  # fmt: skip
+    assert (outcome.kind, outcome.parsed.category, outcome.suggest) == (
+        "record", "Продукты", "Питомцы",
+    )  # fmt: skip
+    no_candidates = parser.postprocess(
+        parsed(intent="expense", amount=900, category="питомцы"), CATALOG_CTX
+    )
+    assert (no_candidates.parsed.category, no_candidates.suggest) == ("Другое", "Питомцы")
+
+
+def test_active_category_is_not_suggested_and_memory_wins():
+    plain = parser.postprocess(
+        parsed(intent="expense", amount=300, category="Продукты"), CATALOG_CTX
+    )
+    assert plain.suggest is None
+    remembered = dataclasses.replace(
+        CATALOG_CTX, hints=(parser.Hint("корм", "expense", "Продукты"),)
+    )
+    outcome = parser.postprocess(
+        parsed(intent="expense", amount=900, category="Питомцы", note="корм"), remembered
+    )
+    assert (outcome.parsed.category, outcome.suggest) == ("Продукты", None)
+
+
+def test_hidden_categories_are_in_schema_and_prompt():
+    assert "Питомцы" in CATALOG_CTX.all_categories
+    system = prompts.system_instruction(**CATALOG_CTX.prompt_args())
+    assert "Скрытые категории расходов: Питомцы, Дети." in system
+    assert "Скрытые" not in prompts.system_instruction(**CTX.prompt_args())
+
+
+FUNDS = dataclasses.replace(
+    CTX,
+    savings_categories=["Подушка безопасности", "Накопления", "Инвестиции"],
+    default_savings_category="Инвестиции",
+)
+
+
+def test_transfer_between_funds():
+    """«перенеси 200 из накоплений в подушку» (specs/v2 В21)."""
+    out = parser.postprocess(
+        parsed(intent="saving", amount=200, category="подушка безопасности",
+               from_category="Накопления"),
+        FUNDS,
+    )  # fmt: skip
+    assert (out.kind, out.parsed.category, out.parsed.from_category, out.parsed.direction) == (
+        "record", "Подушка безопасности", "Накопления", "out",
+    )  # fmt: skip
+
+
+def test_only_source_fund_is_withdrawal():
+    out = parser.postprocess(
+        parsed(intent="saving", amount=200, from_category="Накопления", direction="out"), FUNDS
+    )
+    assert (out.parsed.category, out.parsed.from_category, out.parsed.direction) == (
+        "Накопления", None, "in",
+    )  # fmt: skip
+
+
+def test_from_category_only_for_saving():
+    out = parser.postprocess(
+        parsed(intent="expense", amount=200, category="Транспорт", from_category="Накопления"),
+        FUNDS,
+    )
+    assert out.parsed.from_category is None
+
+
+def test_prompt_has_saving_debt_and_question_rules():
+    """Правила SPEC 7.3 п. 11–14 есть в промпте: без них долги уходили в доход и подарки."""
+    system = prompts.system_instruction(**CTX.prompt_args())
+    for rule in ("11. saving", "12. debt", "13. Если непонятно", "14. Сумма выражением",
+                 "balance —", "budget —", "savings —", "debts —"):  # fmt: skip
+        assert rule in system
+    assert "вернули долг 2000» без" not in system
+    schema = response_schema(CATEGORIES, [])
+    assert {"balance", "budget", "savings"} <= set(
+        schema["properties"]["query"]["anyOf"][0]["properties"]["metric"]["enum"]
+    )
+    assert "from_category" in schema["properties"]

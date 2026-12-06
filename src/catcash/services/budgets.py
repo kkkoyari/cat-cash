@@ -42,22 +42,27 @@ async def ensure_open_period(
     return period
 
 
-async def realign_open_period(session: AsyncSession, space: Space, now: datetime) -> bool:
-    """Пересчитывает границы открытого периода под текущий пояс спейса.
+async def realign_open_period(
+    session: AsyncSession, space: Space, now: datetime
+) -> BudgetPeriod | None:
+    """Пересчитывает открытый период под текущие пояс и день начала месяца — сразу (specs/v2 В3).
 
-    Только для спейса без записей (онбординг): иначе смена пояса действует со следующего периода.
+    Конец — конец периода, в который по новым настройкам попадает сегодняшний день. Начало
+    не трогаем (это конец прошлого периода, записи текущего не теряются), кроме спейса без
+    записей: у него период пересчитывается целиком (онбординг).
     """
-    if await transactions_repo.space_has_records(session, space.id):
-        return False
     period = await budgets_repo.get_open_period(session, space.id)
     if period is None:
-        return False
+        return None
     start, end = timeutil.period_bounds(
         timeutil.local_date(now, space.timezone), space.timezone, space.month_start_day
     )
+    if await transactions_repo.space_has_records(session, space.id):
+        start = period.period_start
     if (period.period_start, period.period_end) != (start, end):
         await budgets_repo.set_period_bounds(session, space.id, period.id, start, end)
-    return True
+        await session.refresh(period)
+    return period
 
 
 async def ensure_period_for(
@@ -82,11 +87,12 @@ async def ensure_period_for(
     return await budgets_repo.create_period(session, space.id, start, end, "closed")
 
 
-async def extra_balance(session: AsyncSession, space_id: int) -> Decimal:
-    """Доходы + остатки закрытых периодов − добавки (SPEC 6.1). Не хранится, считается."""
-    income = await transactions_repo.sum_income(session, space_id)
-    leftover, allocated = await budgets_repo.closed_leftover_and_allocations(session, space_id)
-    return Decimal(income) + Decimal(leftover) - Decimal(allocated)
+async def balance(session: AsyncSession, space_id: int) -> Decimal:
+    """Реальные движения денег: доходы − расходы ± накопления, долги, сверки (SPEC 6.1).
+
+    Бюджет и добавки в бюджет баланс не меняют. Не хранится, считается.
+    """
+    return Decimal(await transactions_repo.balance(session, space_id))
 
 
 @dataclass(frozen=True)
@@ -115,6 +121,11 @@ class PeriodSummary:
     @property
     def leftover(self) -> Decimal:
         return self.budget_total - self.spent_total
+
+    @property
+    def planned_left(self) -> Decimal:
+        """Сколько ещё собираются потратить по плану: Σ max(бюджет − потрачено, 0)."""
+        return sum((max(line.budget - line.spent, Decimal(0)) for line in self.lines), Decimal(0))
 
 
 def _dec(value: object) -> Decimal:
@@ -207,10 +218,16 @@ def parse_template(text: str, categories: list[Category]) -> TemplateParse:
 
 
 async def replace_template(
-    session: AsyncSession, space: Space, amounts: dict[int, Decimal]
+    session: AsyncSession, space: Space, amounts: dict[int, Decimal], now: datetime
 ) -> None:
-    """Новый шаблон действует со следующего периода: открытый период не трогаем (SPEC 6.2)."""
+    """Новый шаблон действует сразу: лимиты открытого периода заменяются им (specs/v2 В3).
+
+    Добавки в бюджет текущего месяца остаются.
+    """
     await budgets_repo.replace_defaults(session, space.id, amounts)
+    period = await ensure_open_period(session, space, now)
+    await budgets_repo.delete_limits(session, period.id)
+    await budgets_repo.copy_defaults_to_limits(session, space.id, period.id)
 
 
 async def template(session: AsyncSession, space: Space) -> list[tuple[Category, Decimal]]:
@@ -227,7 +244,7 @@ class RollResult:
     closed: PeriodSummary
     opened: BudgetPeriod
     next_budget: Decimal
-    extra_balance: Decimal
+    balance: Decimal
 
 
 async def roll_period(session: AsyncSession, space: Space, now: datetime) -> RollResult | None:
@@ -249,7 +266,7 @@ async def roll_period(session: AsyncSession, space: Space, now: datetime) -> Rol
         closed=summary,
         opened=opened,
         next_budget=sum((_dec(v) for v in limits.values()), Decimal(0)),
-        extra_balance=await extra_balance(session, space.id),
+        balance=await balance(session, space.id),
     )
 
 

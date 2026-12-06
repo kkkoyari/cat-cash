@@ -89,6 +89,16 @@ async def last_by_user(
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
+async def answers_of(session: AsyncSession, space_id: int, inbound_id: int) -> list[InboundMessage]:
+    """Ответы на переспрос к сообщению inbound_id, по порядку."""
+    stmt = (
+        select(InboundMessage)
+        .where(InboundMessage.space_id == space_id, InboundMessage.answers_inbound_id == inbound_id)
+        .order_by(InboundMessage.id)
+    )
+    return list((await session.execute(stmt)).scalars())
+
+
 async def update_fields(
     session: AsyncSession, space_id: int, inbound_id: int, **values: Any
 ) -> None:

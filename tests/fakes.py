@@ -3,6 +3,7 @@
 import itertools
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 from aiogram import Bot
@@ -20,6 +21,9 @@ from aiogram.types import (
     User,
 )
 
+from catcash.i18n import en, ru
+
+PROGRESS_TEXTS = {ru.PROGRESS, ru.PROGRESS_VOICE, en.PROGRESS, en.PROGRESS_VOICE}
 BOT_USER = User(id=42, is_bot=True, first_name="CatCash", username="catcash_bot")  # id = токен
 
 
@@ -31,6 +35,7 @@ class FakeSession(BaseSession):
         self.last_message_id = 0
         self.files: dict[str, bytes] = {}  # file_id → содержимое (голосовые)
         self.missing_threads: set[int] = set()  # топики, которых «нет» в группе
+        self._sent_ids: dict[int, int] = {}  # id(SendMessage) → message_id
 
     async def make_request(self, bot: Bot, method: TelegramMethod[Any], timeout: int | None = None):  # noqa: ASYNC109
         if isinstance(method, SendMessage) and method.message_thread_id in self.missing_threads:
@@ -40,6 +45,8 @@ class FakeSession(BaseSession):
             chat_id = int(method.chat_id) if method.chat_id is not None else 0
             message_id = getattr(method, "message_id", None) or next(self._ids)
             self.last_message_id = message_id
+            if isinstance(method, SendMessage):
+                self._sent_ids[id(method)] = message_id
             return Message(
                 message_id=message_id,
                 date=datetime.now(UTC),
@@ -62,7 +69,28 @@ class FakeSession(BaseSession):
         pass
 
     def sent_texts(self) -> list[str]:
-        return [r.text for r in self.requests if isinstance(r, SendMessage | EditMessageText)]
+        """Тексты бота без «Записываю…»: оно потом правкой превращается в результат."""
+        return [
+            r.text
+            for r in self.requests
+            if isinstance(r, SendMessage | EditMessageText) and r.text not in PROGRESS_TEXTS
+        ]
+
+    def visible(self) -> list[SimpleNamespace]:
+        """Отправленные (с момента очистки requests) сообщения бота в порядке отправки, с текстом
+        после последней правки: «Записываю…» уже превратилось в карточку."""
+        view: dict[int, SimpleNamespace] = {}
+        for r in self.requests:
+            if isinstance(r, SendMessage):
+                message_id = self._sent_ids[id(r)]
+                view[message_id] = SimpleNamespace(
+                    message_id=message_id, chat_id=r.chat_id, text=r.text,
+                    message_thread_id=r.message_thread_id, reply_markup=r.reply_markup,
+                )  # fmt: skip
+            elif isinstance(r, EditMessageText) and r.message_id in view:
+                view[r.message_id].text = r.text
+                view[r.message_id].reply_markup = r.reply_markup
+        return list(view.values())
 
     def of(self, method_type: type) -> list[Any]:
         return [r for r in self.requests if isinstance(r, method_type)]
@@ -135,11 +163,18 @@ class UpdateFactory:
         return Update(update_id=next(self._update_ids), edited_message=msg)
 
     def callback(
-        self, user: User, data: str, *, chat: Chat | None = None, **message_fields: Any
+        self,
+        user: User,
+        data: str,
+        *,
+        chat: Chat | None = None,
+        message_id: int | None = None,
+        **message_fields: Any,
     ) -> Update:
+        """message_id — сообщение бота с кнопкой (по умолчанию новое)."""
         chat = chat or Chat(id=user.id, type="private", first_name=user.first_name)
         msg = Message(
-            message_id=next(self._message_ids),
+            message_id=message_id or next(self._message_ids),
             date=datetime.now(UTC),
             chat=chat,
             from_user=BOT_USER,

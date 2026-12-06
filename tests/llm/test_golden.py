@@ -32,6 +32,9 @@ CTX = parser.ParseContext(
     income_categories=[RU_NAMES[key] for key, _, _ in DEFAULT_INCOME_CATEGORIES],
     default_income_category="Прочие доходы",
     members=["Герман"],
+    savings_categories=["Подушка безопасности", "Накопления", "Инвестиции"],
+    default_savings_category="Инвестиции",
+    counterparties=["Саня"],
 )
 
 # Английский спейс (SPEC 16): категории по-английски, переспрос — по-английски.
@@ -57,8 +60,12 @@ GOLDEN = [
     ("20 долларов подписка", ("expense", 20, "USD", "Подписки", None)),
     ("+50000", ("income", 50000, None, "Прочие доходы", None)),
     ("+1000$ зарплата", ("income", 1000, "USD", "Зарплата", None)),
-    ("вернули долг 2000", ("income", 2000, None, "Возвраты", None)),
+    ("вернули долг 2000", ("debt", 2000, None, None, None)),  # с кем — переспрос
     ("+2000 еда", ("allocate", 2000, None, "Продукты", None)),
+    ("+400 плюс 50 на продукты", ("allocate", 450, None, "Продукты", None)),
+    ("отложил 10000 в подушку", ("saving", 10000, None, "Подушка безопасности", None)),
+    ("одолжил Сане 20$", ("debt", 20, "USD", None, None)),
+    ("Саня вернул 20$", ("debt", 20, "USD", None, None)),
     # валюты не из примеров промпта (журнал решений, этап 4)
     ("100 тугриков", ("expense", 100, "MNT", "Другое", None)),
     ("20 бел рублей подписка", ("expense", 20, "BYN", "Подписки", None)),
@@ -153,11 +160,14 @@ async def test_record_english(client, settings, text, expected):
     assert parser.postprocess(p, CTX_EN).parsed.category == category
 
 
-async def test_english_clarification(client, settings):
-    """Переспрос — на языке спейса, даже если вопрос задан по-русски."""
-    p = await _parse(client, settings, "кофе", CTX_EN)
+async def test_clarification_language(client, settings):
+    """Переспрос — на языке сообщения, если это русский или английский, иначе — спейса (В10)."""
+    p = await _parse(client, settings, "Саня одолжил", CTX_EN)
     assert p.intent == "unclear"
-    assert p.clarification and not any("а" <= ch <= "я" for ch in p.clarification.lower())
+    assert p.clarification and any("а" <= ch <= "я" for ch in p.clarification.lower())
+    p = await _parse(client, settings, "Kaffee", CTX_EN)
+    if p.intent == "unclear":
+        assert p.clarification and not any("а" <= ch <= "я" for ch in p.clarification.lower())
 
 
 async def test_question(client, settings):
@@ -166,6 +176,30 @@ async def test_question(client, settings):
     assert (p.query.metric, p.query.type) == ("sum", "EXPENSE")
     assert "такси" in (p.query.text or "").lower()
     assert (p.query.date_from, p.query.date_to) == (date(2026, 9, 1), date(2026, 9, 30))
+
+
+@pytest.mark.parametrize(
+    ("text", "metric"),
+    [("какой у меня баланс?", "balance"), ("покажи мои накопления", "savings"),
+     ("какой у меня бюджет на месяц?", "budget"), ("кто мне должен?", "debts")],
+)  # fmt: skip
+async def test_question_kinds(client, settings, text, metric):
+    """Вопросы о балансе, бюджете, накоплениях и долгах (specs/v2 В20)."""
+    p = await _parse(client, settings, text)
+    assert p.intent == "question" and p.query is not None and p.query.metric == metric
+
+
+async def test_transfer_between_funds(client, settings):
+    p = await _parse(client, settings, "перенеси 200 из накоплений в подушку")
+    assert (p.intent, p.amount, p.category, p.from_category) == (
+        "saving", Decimal(200), "Подушка безопасности", "Накопления",
+    )  # fmt: skip
+
+
+async def test_ambiguous_income_or_debt(client, settings):
+    """«500 от Алекса» — не сразу доход: переспрос о типе (проверка на дев-боте)."""
+    p = await _parse(client, settings, "500 от Алекса")
+    assert (p.intent, p.clarification_kind) == ("unclear", "type")
 
 
 async def test_unclear(client, settings):

@@ -10,9 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from catcash import i18n
 from catcash.bot import keyboards, sending
+from catcash.bot.handlers.start import confirm_text
 from catcash.bot.middlewares import defaults_from, to_telegram_user
 from catcash.config import Settings
-from catcash.services import context, spaces
+from catcash.services import context, events, spaces
 
 log = logging.getLogger(__name__)
 
@@ -46,8 +47,13 @@ async def on_bot_membership(
         )
         log.info("bot added to group", extra={"space_id": space.id, "changed": changed})
         if changed:
+            # как в личке (specs/v2 В22): угаданные валюта, пояс и язык — «Всё верно?» кнопками
             t = i18n.get(space.language)
-            await sending.send(bot, space, event.chat.id, t.GROUP_WELCOME)
+            await sending.send(
+                bot, space, event.chat.id, confirm_text(space, t),
+                reply_markup=keyboards.onboarding_confirm(t),
+            )  # fmt: skip
+            await events.track(session, "onboarding_shown", user_id=adder.id, space_id=space.id)
             if event.chat.is_forum and space.topic_id is None:
                 # группа с топиками: где вести учёт (SPEC 14.2); сообщение — в General
                 await bot.send_message(

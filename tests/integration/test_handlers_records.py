@@ -4,7 +4,13 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from aiogram.methods import AnswerCallbackQuery, DeleteMessage, EditMessageReplyMarkup, SendMessage
+from aiogram.methods import (
+    AnswerCallbackQuery,
+    DeleteMessage,
+    EditMessageReplyMarkup,
+    EditMessageText,
+    SendMessage,
+)
 from aiogram.types import Chat, User, Voice
 from sqlalchemy import func, select
 
@@ -102,14 +108,14 @@ async def test_redelivery_does_not_duplicate(env):
     assert len(env.sent) == 1
 
 
-async def test_income_card_shows_extra_balance(env):
+async def test_income_card_shows_balance(env):
     await env.onboard(HUMAN)
     env.llm.answer("+50000 зарплата", intent="income", amount=50000, category="Зарплата",
                    note="зарплата")  # fmt: skip
     await env.feed(env.upd.message(HUMAN, "+50000 зарплата"))
     assert env.sent[-1].splitlines() == [
         f"💰 Доход 50{NBSP}000 RUB · 💼 Зарплата · «зарплата» — Герман",
-        f"   Экстра-баланс: 50{NBSP}000 RUB",
+        f"   Баланс: 50{NBSP}000 RUB",
     ]
 
 
@@ -173,7 +179,8 @@ async def test_llm_failure_goes_pending_then_retry_succeeds(env):
     assert env.sent == [texts.WAIT]
     [inbound] = await env.inbound()
     assert (inbound.status, inbound.attempts) == ("pending", 1)
-    assert inbound.wait_message_id is not None
+    wait_id = inbound.reply_message_id
+    assert wait_id is not None
 
     env.llm.failing = False
     env.llm.answer("такси 1200", intent="expense", amount=1200, category="Транспорт", note="такси")
@@ -183,8 +190,10 @@ async def test_llm_failure_goes_pending_then_retry_succeeds(env):
     assert (inbound.status, inbound.attempts) == ("parsed", 2)
     assert len(await env.txs()) == 1
     assert env.sent[-1].startswith("✅")
-    [deleted] = env.bot.session.of(DeleteMessage)
-    assert deleted.message_id == inbound.wait_message_id
+    # «Разбор задерживается» правкой превратилось в карточку
+    [tx] = await env.txs()
+    assert tx.bot_message_id == wait_id and inbound.reply_message_id is None
+    assert env.bot.session.of(DeleteMessage) == []
 
 
 async def test_retry_gives_up_after_max_attempts(env):
@@ -210,9 +219,17 @@ async def test_buttons_change_category_and_delete(env):
     [tx] = await env.txs()
 
     await env.feed(env.upd.callback(HUMAN, TxCb(action="edit", id=tx.id).pack()))
-    [markup] = env.bot.session.of(EditMessageReplyMarkup)
+    [menu] = env.bot.session.of(EditMessageReplyMarkup)
+    assert [b.text for row in menu.reply_markup.inline_keyboard for b in row] == [
+        texts.BTN_EDIT_TYPE, texts.BTN_EDIT_CATEGORY, texts.BTN_EDIT_AMOUNT,
+        texts.BTN_EDIT_CURRENCY, texts.BTN_DONE,
+    ]  # fmt: skip
+    await env.feed(env.upd.callback(HUMAN, TxCb(action="cats", id=tx.id).pack()))
+    markup = env.bot.session.of(EditMessageReplyMarkup)[-1]
     buttons = [b.text for row in markup.reply_markup.inline_keyboard for b in row]
-    assert buttons[0] == "🛒 Продукты" and buttons[-1] == texts.BTN_CANCEL
+    assert buttons[0] == "🛒 Продукты" and buttons[-2:] == [
+        texts.BTN_NEW_CATEGORY, texts.BTN_BACK_EDIT,
+    ]  # fmt: skip
 
     cafe = await env.session.scalar(select(Category).where(Category.name == "Кафе и рестораны"))
     await env.feed(
@@ -236,7 +253,7 @@ async def test_income_edit_button_offers_income_categories(env):
     env.llm.answer("+50000", intent="income", amount=50000)
     await env.feed(env.upd.message(HUMAN, "+50000"))
     [tx] = await env.txs()
-    await env.feed(env.upd.callback(HUMAN, TxCb(action="edit", id=tx.id).pack()))
+    await env.feed(env.upd.callback(HUMAN, TxCb(action="cats", id=tx.id).pack()))
     [markup] = env.bot.session.of(EditMessageReplyMarkup)
     buttons = [b.text for row in markup.reply_markup.inline_keyboard for b in row]
     assert buttons[0] == "💼 Зарплата" and "🛒 Продукты" not in buttons
@@ -363,7 +380,7 @@ async def test_splitter_saves_each_record_with_card(env):
         ("INCOME", Decimal("500.00")),
     ]  # fmt: skip
     assert len({t.bot_message_id for t in txs}) == 3
-    assert env.sent[-1] == f"Не записала:\n• кофе: {texts.NO_AMOUNT}"
+    assert env.sent[-1] == f"Не записала:\n• кофе: {texts.HOW_MUCH}"  # понятно, на что (В10)
     [inbound] = await env.inbound()
     assert (inbound.status, inbound.result_kind) == ("parsed", "multiple")
 
@@ -441,3 +458,42 @@ async def test_spam_is_dropped_before_llm(sessionmaker, session):
     assert env.sent.count(texts.RATE_LIMITED) == 1  # предупреждение — одно
     assert len(await env.txs()) == 2
     assert len(await env.inbound()) == 2  # отброшенные не записываются
+
+
+async def test_progress_message_turns_into_card(env):
+    await env.onboard(HUMAN)
+    env.llm.answer("такси 1200", intent="expense", amount=1200, category="Транспорт")
+    await env.feed(env.upd.message(HUMAN, "такси 1200"))
+
+    [progress] = env.bot.session.of(SendMessage)  # одно сообщение бота в чате
+    assert progress.text == texts.PROGRESS
+    assert progress.reply_parameters.message_id is not None
+    [edit] = env.bot.session.of(EditMessageText)
+    assert edit.text.startswith("✅") and edit.reply_markup is not None
+    [tx] = await env.txs()
+    assert tx.bot_message_id == env.bot.session.last_message_id
+    [inbound] = await env.inbound()
+    assert inbound.reply_message_id is None
+
+
+async def test_progress_message_turns_into_clarification(env):
+    await env.onboard(HUMAN)
+    env.llm.answer("кофе", intent="unclear", clarification="Сколько?")
+    await env.feed(env.upd.message(HUMAN, "кофе"))
+
+    assert len(env.bot.session.of(SendMessage)) == 1  # только «Записываю…»
+    [edit] = env.bot.session.of(EditMessageText)
+    assert edit.text == "Сколько?"
+    [inbound] = await env.inbound()
+    assert inbound.clarification_message_id == edit.message_id
+
+
+async def test_voice_progress_text(env):
+    await env.onboard(HUMAN)
+    env.bot.session.files["v9"] = "кофе 300".encode()
+    env.llm.answer("voice:кофе 300", intent="expense", amount=300, category="Кафе и рестораны",
+                   transcript="кофе 300")  # fmt: skip
+    await env.feed(
+        env.upd.message(HUMAN, voice=Voice(file_id="v9", file_unique_id="v9", duration=2))
+    )
+    assert env.bot.session.of(SendMessage)[0].text == texts.PROGRESS_VOICE

@@ -14,11 +14,12 @@ from sqlalchemy import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from catcash import i18n
-from catcash.bot import formatting, pipeline, sending
+from catcash.bot import formatting, keyboards, pipeline, replies, sending
 from catcash.repositories import inbound as inbound_repo
 from catcash.repositories import jobs as jobs_repo
 from catcash.repositories import spaces as spaces_repo
-from catcash.services import budgets, currency, llm_telemetry, reports, spaces
+from catcash.repositories import transactions as transactions_repo
+from catcash.services import budgets, currency, events, llm_telemetry, reports, spaces
 
 log = logging.getLogger(__name__)
 
@@ -79,18 +80,62 @@ async def period_roll(bot: Bot, sessionmaker: async_sessionmaker[AsyncSession]) 
                 if result is None:
                     continue
                 chat_id = await spaces.chat_id_of(session, space)
+                t = i18n.get(space.language)
                 text = formatting.month_summary(
-                    result,
-                    i18n.get(space.language),
-                    tz=space.timezone,
-                    base_currency=space.base_currency,
+                    result, t, tz=space.timezone, base_currency=space.base_currency
                 )
+                markup = None
+                suggestion = await replies.suggestion_text(session, space, t, None)
+                if suggestion is not None:  # шаблона нет, а трат достаточно (specs/v2 В12)
+                    text += "\n\n" + suggestion
+                    markup = keyboards.budget_suggestion(t)
                 await session.commit()
             log.info("period closed", extra={"space_id": space_id})
             if chat_id is not None:
-                await sending.send_to_thread(bot, chat_id, spaces.thread_of(space), text)
+                await sending.send_to_thread(
+                    bot, chat_id, spaces.thread_of(space), text, reply_markup=markup
+                )
         except Exception:
             log.exception("period_roll failed", extra={"space_id": space_id})
+
+
+async def daily_reminder(
+    bot: Bot, sessionmaker: async_sessionmaker[AsyncSession], now: datetime | None = None
+) -> None:
+    """Вечернее напоминание (specs/v2 В13): местное время перешло reminder_time, а сегодня
+    (по местной дате) записей нет. Ключ job_runs — space:{id}:{местная дата}."""
+    async with sessionmaker() as session:
+        space_ids = [s.id for s in await spaces_repo.list_active(session) if s.reminder_time]
+    for space_id in space_ids:
+        try:
+            async with sessionmaker() as session:
+                space = await spaces_repo.get(session, space_id)
+                if space is None or space.status != "active" or space.reminder_time is None:
+                    continue
+                zone = ZoneInfo(space.timezone)
+                local_now = (now or datetime.now(UTC)).astimezone(zone)
+                if local_now.time() < space.reminder_time:
+                    continue
+                today = local_now.date()
+                midnight = datetime(today.year, today.month, today.day, tzinfo=zone)
+                if await transactions_repo.created_between(
+                    session, space.id, midnight.astimezone(UTC), local_now.astimezone(UTC)
+                ):
+                    continue
+                if not await jobs_repo.claim(
+                    session, "daily_reminder", f"space:{space.id}:{today}"
+                ):
+                    continue
+                chat_id = await spaces.chat_id_of(session, space)
+                await events.track(session, "reminder_sent", space_id=space.id)
+                await session.commit()
+            if chat_id is not None:
+                await sending.send_to_thread(
+                    bot, chat_id, spaces.thread_of(space), i18n.get(space.language).REMINDER_TEXT
+                )
+            log.info("reminder sent", extra={"space_id": space_id})
+        except Exception:
+            log.exception("daily_reminder failed", extra={"space_id": space_id})
 
 
 WEEKLY_HOUR = 10  # понедельник, 10:00–10:59 местного времени (SPEC 10)
@@ -132,7 +177,7 @@ async def weekly_report(
                         title=t.WEEK_TITLE,
                     )
                     + "\n\n"
-                    + await pipeline.budget_text(session, space)
+                    + await replies.budget_text(session, space)
                 )
                 chat_id = await spaces.chat_id_of(session, space)
                 await session.commit()

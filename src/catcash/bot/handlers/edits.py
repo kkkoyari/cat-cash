@@ -56,6 +56,32 @@ async def on_correction(
     )
 
 
+async def on_voice_correction(
+    message: Message,
+    record: Transaction | BudgetAllocation,
+    session: AsyncSession,
+    user: User,
+    space: Space,
+    bot: Bot,
+    deps: pipeline.Deps,
+) -> None:
+    """Голосовой ответ на карточку — тоже правка, а не новая запись (specs/v2 В7)."""
+    assert message.voice is not None
+    await pipeline.handle_correction(
+        bot,
+        session,
+        deps,
+        space,
+        user,
+        record,
+        chat_id=message.chat.id,
+        message_id=message.message_id,
+        text="",
+        voice_file_id=message.voice.file_id,
+        duration=message.voice.duration,
+    )
+
+
 async def on_edited(
     message: Message,
     session: AsyncSession,
@@ -82,5 +108,6 @@ async def on_edited(
 def create_router() -> Router:
     router = Router(name="edits")
     router.message.register(on_correction, F.text, ~F.text.startswith("/"), ReplyToCard())
+    router.message.register(on_voice_correction, F.voice, ReplyToCard())
     router.edited_message.register(on_edited, F.text, ~F.text.startswith("/"))
     return router
