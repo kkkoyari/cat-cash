@@ -203,6 +203,30 @@ def test_set_balance_allows_zero_and_asks_amount():
     assert (missing.kind, missing.reply) == ("unclear", texts.HOW_MUCH)
 
 
+def test_set_balance_in_several_currencies_is_one_reconciliation():
+    """«60 рублей + 200 баксов + 200 египетских фунтов» — одна сверка, а не несколько записей."""
+    ctx = dataclasses.replace(CTX, supported_currencies=frozenset({"USD"}))
+    outcome = parser.postprocess(
+        parsed(intent="set_balance", multiple_records=True, balance_parts=[
+            {"amount": 60, "currency": "rub"}, {"amount": 200, "currency": "USD"},
+            {"amount": 200.5, "currency": None},
+        ]),
+        ctx,
+    )  # fmt: skip
+    assert outcome.kind == "set_balance"
+    assert [(p.amount, p.currency) for p in outcome.parsed.balance_parts] == [
+        (Decimal("60.00"), "RUB"), (Decimal("200.00"), "USD"), (Decimal("200.50"), None),
+    ]  # fmt: skip
+    single = parser.postprocess(parsed(intent="set_balance", amount=500, currency="usd"), ctx)
+    assert [(p.amount, p.currency) for p in single.parsed.balance_parts] == [
+        (Decimal("500.00"), "USD")
+    ]
+    unknown = parser.postprocess(
+        parsed(intent="set_balance", balance_parts=[{"amount": 5, "currency": "XYZ"}]), ctx
+    )
+    assert (unknown.kind, unknown.reply) == ("unclear", texts.unknown_currency("XYZ"))
+
+
 # --- каталог категорий (specs/v2 В9) ---
 CATALOG_CTX = dataclasses.replace(CTX, hidden_categories=["Питомцы", "Дети"])
 

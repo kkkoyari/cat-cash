@@ -281,13 +281,20 @@ BALANCE = "Balance"
 # --- balance reconciliation (specs/v2 В19) ---
 BALANCE_PROMPT = "How much money do you have right now — on all accounts and in cash?"
 BALANCE_PLACEHOLDER = "1,520"
-BALANCE_BAD_AMOUNT = "I didn't get the amount. Send a number, e.g. 1520."
+BALANCE_BAD_AMOUNT = (
+    "I didn't get the amount. Send a number, e.g. 1520, or several amounts: 600 + 200€ + 200 EGP."
+)
 BALANCE_MATCHES = "The balance matches ✅"
 BALANCE_NOTE = "balance check"
 RECONCILE_CANCELLED = "Reconciliation cancelled — nothing recorded."
 BTN_ADJUST_ONLY = "⚖ Just fix the balance"
 BTN_RECONCILE = "⚖ Reconcile balance"
 ADJUSTMENT_NO_EDIT = "A balance fix can't be edited — delete it and reconcile again."
+
+
+def balance_parts(lines: list[str], total: str) -> str:
+    """Суммы сверки баланса в разных валютах и их итог в базовой (specs/v2 В19)."""
+    return "You named:\n" + "\n".join(lines) + f"\n{total} in total at today's rate."
 
 
 def reconcile_question(current: str, target: str, diff: str, more: bool) -> str:

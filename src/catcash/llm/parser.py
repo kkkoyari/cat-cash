@@ -13,6 +13,7 @@ from catcash.llm import prompts
 from catcash.llm.client import Audio, LLMClient, LLMResponse, Purpose
 from catcash.llm.schemas import (
     MAX_SPLIT_RECORDS,
+    MoneyPart,
     ParsedMessage,
     SplitMessage,
     response_schema,
@@ -203,14 +204,15 @@ def postprocess(parsed: ParsedMessage, ctx: ParseContext) -> Outcome:
     if remembered.category != parsed.category:
         suggest = None  # здесь эту заметку уже относили к своей категории
     parsed = remembered
+    if parsed.intent == "set_balance":
+        # несколько сумм в разных валютах — одна сверка, а не несколько записей
+        return _set_balance(parsed, ctx, t)
     if parsed.multiple_records:
         return Outcome("multiple", parsed, t.MULTIPLE)
     if parsed.intent == "unclear":
         return _unclear(parsed, (parsed.clarification or "").strip() or t.UNCLEAR)
     if parsed.intent == "question":
         return Outcome("question", parsed)
-    if parsed.intent == "set_balance":
-        return _set_balance(parsed, ctx, t)
 
     if parsed.amount is None or parsed.amount <= 0:
         # понятно, на что, но нет суммы — спросить только «Сколько?» (specs/v2 В10)
@@ -281,15 +283,33 @@ def _saving(parsed: ParsedMessage, ctx: ParseContext) -> ParsedMessage:
 
 
 def _set_balance(parsed: ParsedMessage, ctx: ParseContext, t: Any) -> Outcome:
-    """«баланс 152000», «у меня 152к» — сколько денег на самом деле (specs/v2 В19); 0 — можно."""
-    if parsed.amount is None or parsed.amount < 0:
-        return _unclear(parsed.model_copy(update={"clarification_kind": "amount"}), t.HOW_MUCH)
-    if parsed.amount > MAX_BALANCE:
-        return _unclear(parsed, t.TOO_BIG)
-    currency = parsed.currency
-    if currency and currency != ctx.base_currency and currency not in ctx.supported_currencies:
-        return _unclear(parsed, t.unknown_currency(currency))
-    return Outcome("set_balance", parsed)
+    """«баланс 152000», «у меня 152к» — сколько денег на самом деле (specs/v2 В19); 0 — можно.
+
+    Несколько сумм («60 рублей + 200$ + 200 EGP») — balance_parts; одна — amount и currency.
+    После обработки суммы всегда в balance_parts, по одной на валюту названия.
+    """
+    parts = parsed.balance_parts or (
+        [MoneyPart(amount=parsed.amount, currency=parsed.currency)]
+        if parsed.amount is not None
+        else []
+    )
+    parts = [
+        MoneyPart(
+            amount=p.amount.quantize(CENT, ROUND_HALF_UP),
+            currency=(p.currency or "").strip().upper() or None,
+        )
+        for p in parts
+    ]
+    fixed = parsed.model_copy(update={"balance_parts": parts or None, "multiple_records": False})
+    if not parts or any(p.amount < 0 for p in parts):
+        return _unclear(fixed.model_copy(update={"clarification_kind": "amount"}), t.HOW_MUCH)
+    if sum(p.amount for p in parts) > MAX_BALANCE:
+        return _unclear(fixed, t.TOO_BIG)
+    for part in parts:
+        code = part.currency
+        if code and code != ctx.base_currency and code not in ctx.supported_currencies:
+            return _unclear(fixed, t.unknown_currency(code))
+    return Outcome("set_balance", fixed)
 
 
 def _validate(data: dict[str, Any]) -> ParsedMessage:

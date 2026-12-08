@@ -105,15 +105,10 @@ async def _balance_question(
     session: AsyncSession, space: Space, outcome: parser.Outcome, t: Any
 ) -> tuple[str, Any]:
     """«баланс 152000» → вопрос сверки с кнопками; ничего не сохраняется (specs/v2 В19)."""
-    parsed = outcome.parsed
-    assert parsed.amount is not None
-    try:
-        target = await reconcile_service.target_in_base(
-            session, space, parsed.amount, parsed.currency, datetime.now(UTC)
-        )
-    except currency.UnsupportedCurrencyError as exc:
-        return t.unknown_currency(exc.currency), None
-    return await reconcile.question(session, space, target, t)
+    parts = [
+        reconcile_service.Part(p.amount, p.currency) for p in outcome.parsed.balance_parts or ()
+    ]
+    return await reconcile.question_for_parts(session, space, parts, datetime.now(UTC), t)
 
 
 async def _existing(session: AsyncSession, space: Space, inbound: InboundMessage) -> Existing:

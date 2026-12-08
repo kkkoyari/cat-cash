@@ -1,10 +1,12 @@
 """Сверка баланса (specs/v2.md В19): «баланс N», /balance, кнопки-ответы."""
 
+from datetime import date
 from decimal import Decimal
 
 import pytest
 
 from catcash.bot.callback_data import TxCb
+from catcash.db.models import CurrencyRate
 from catcash.i18n import ru as texts
 from catcash.services import budgets
 from tests.integration.test_handlers_records import HUMAN, NBSP, Env
@@ -140,7 +142,8 @@ async def test_balance_prompt_and_cancel(env):
     assert env.sent[-1] == texts.RECONCILE_CANCELLED
     assert await env.txs() == []
     assert await balance(env, space) == 0
-    assert len(env.llm.calls) == 0  # сумма разобрана без LLM
+    # «1,5к» разобрано без LLM; «много» — не число, его пробовала разобрать модель
+    assert [c["text"] for c in env.llm.calls] == ["много"]
 
 
 async def test_matching_balance(env):
@@ -148,3 +151,70 @@ async def test_matching_balance(env):
     await income(env, 1000)
     await ask(env, "баланс 1000", 1000)
     assert env.sent[-1] == texts.BALANCE_MATCHES
+
+
+async def rates(env: Env) -> None:
+    """1 USD = 80 RUB = 50 EGP: 200 USD = 16 000 RUB, 200 EGP = 320 RUB."""
+    for quote, rate in (("USD", "1"), ("RUB", "80"), ("EGP", "50")):
+        env.session.add(CurrencyRate(base="USD", quote=quote, rate=Decimal(rate),
+                                     rate_date=date(2026, 1, 1), source="test"))  # fmt: skip
+    await env.session.commit()
+
+
+SEVERAL = [
+    "Вы назвали:",
+    "• 60 RUB",
+    f"• 200 USD ≈ 16{NBSP}000 RUB",
+    "• 200 EGP ≈ 320 RUB",
+    f"Всего 16{NBSP}380 RUB по курсу на сегодня.",
+    "",
+    f"В боте 0 RUB, у вас 16{NBSP}380 RUB — на 16{NBSP}380 RUB больше.",
+]
+
+
+async def test_balance_in_several_currencies(env):
+    """«60 рублей + 200 баксов + 200 египетских фунтов» — каждая сумма по курсу, итог сложен."""
+    space = await env.onboard(HUMAN)
+    await rates(env)
+    text = "у меня 60 рублей + 200 баксов + 200 египетских фунтов"
+    env.llm.answer(text, intent="set_balance", multiple_records=True, balance_parts=[
+        {"amount": 60, "currency": "RUB"}, {"amount": 200, "currency": "USD"},
+        {"amount": 200, "currency": "EGP"},
+    ])  # fmt: skip
+    await env.feed(env.upd.message(HUMAN, text))
+    question = env.bot.session.visible()[-1]
+    assert question.text.splitlines()[: len(SEVERAL)] == SEVERAL
+    await press(env, question, texts.BTN_ADJUST_ONLY)
+    assert await balance(env, space) == Decimal("16380.00")
+
+
+async def test_balance_command_with_currency_codes_needs_no_llm(env):
+    await env.onboard(HUMAN)
+    await rates(env)
+    await env.feed(env.upd.message(HUMAN, "/balance 60 + 200$ + 200 EGP"))
+    assert env.bot.session.visible()[-1].text.splitlines()[: len(SEVERAL)] == SEVERAL
+    assert env.llm.calls == []
+
+
+async def test_balance_answer_in_words_goes_to_llm(env):
+    """Ответ на «Сколько денег у вас сейчас?» словами — модель с этим вопросом в диалоге."""
+    await env.onboard(HUMAN)
+    await rates(env)
+    await env.feed(env.upd.message(HUMAN, "/balance"))
+    prompt_id = env.bot.session.last_message_id
+    answer = "60 рублей и 200 баксов"
+    env.llm.answer(answer, intent="set_balance", balance_parts=[
+        {"amount": 60, "currency": "RUB"}, {"amount": 200, "currency": "USD"},
+    ])  # fmt: skip
+    await env.feed(env.upd.message(HUMAN, answer, reply_to_bot=prompt_id))
+    assert env.bot.session.visible()[-1].text.splitlines()[:4] == [
+        "Вы назвали:", "• 60 RUB", f"• 200 USD ≈ 16{NBSP}000 RUB",
+        f"Всего 16{NBSP}060 RUB по курсу на сегодня.",
+    ]  # fmt: skip
+    assert texts.BALANCE_PROMPT in env.llm.calls[-1]["system"]
+
+
+async def test_balance_with_unknown_currency(env):
+    await env.onboard(HUMAN)
+    await env.feed(env.upd.message(HUMAN, "/balance 200 XYZ"))
+    assert env.sent[-1] == texts.unknown_currency("XYZ")

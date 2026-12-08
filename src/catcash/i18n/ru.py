@@ -288,13 +288,21 @@ BALANCE = "Баланс"
 # --- сверка баланса (specs/v2 В19) ---
 BALANCE_PROMPT = "Сколько денег у вас сейчас — на всех счетах и наличными?"
 BALANCE_PLACEHOLDER = "152 000"
-BALANCE_BAD_AMOUNT = "Не поняла сумму. Напишите числом, например 152 000."
+BALANCE_BAD_AMOUNT = (
+    "Не поняла сумму. Напишите числом, например 152 000, или несколько сумм: "
+    "60 000 + 200$ + 200 EGP."
+)
 BALANCE_MATCHES = "Баланс сходится ✅"
 BALANCE_NOTE = "сверка баланса"
 RECONCILE_CANCELLED = "Сверка отменена — ничего не записала."
 BTN_ADJUST_ONLY = "⚖ Просто поправить баланс"
 BTN_RECONCILE = "⚖ Сверить баланс"
 ADJUSTMENT_NO_EDIT = "Поправку баланса нельзя изменить — удалите её и сверьте баланс заново."
+
+
+def balance_parts(lines: list[str], total: str) -> str:
+    """Суммы сверки баланса в разных валютах и их итог в базовой (specs/v2 В19)."""
+    return "Вы назвали:\n" + "\n".join(lines) + f"\nВсего {total} по курсу на сегодня."
 
 
 def reconcile_question(current: str, target: str, diff: str, more: bool) -> str:

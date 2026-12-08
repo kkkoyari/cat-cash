@@ -242,3 +242,16 @@ async def test_voice(client, settings, tmp_path):
     assert (p.intent, p.amount, p.date) == ("expense", 1200, date(2026, 10, 20))
     assert outcome.parsed.category == "Транспорт"
     assert "такси" in (p.transcript or "").lower()
+
+
+async def test_balance_in_several_currencies(client, settings):
+    """Сверка несколькими суммами (specs/v2 В19): одна сверка, каждая сумма со своей валютой."""
+    parsed = await _parse(client, settings, "у меня 60 рублей + 200 баксов + 200 египетских фунтов")
+    outcome = parser.postprocess(
+        parsed, parser.ParseContext(**{**CTX.__dict__,
+                                      "supported_currencies": frozenset({"USD", "EGP"})})
+    )  # fmt: skip
+    assert outcome.kind == "set_balance"
+    assert [(p.amount, p.currency or "RUB") for p in outcome.parsed.balance_parts] == [
+        (Decimal(60), "RUB"), (Decimal(200), "USD"), (Decimal(200), "EGP"),
+    ]  # fmt: skip
