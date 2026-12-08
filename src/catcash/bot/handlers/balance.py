@@ -13,8 +13,11 @@ from catcash.bot import cards, keyboards, reconcile, sending
 from catcash.bot.alerts import notify_alert
 from catcash.bot.callback_data import BalanceCb
 from catcash.bot.filters import PendingInputFilter
+from catcash.bot.pipeline.deps import Deps
+from catcash.bot.pipeline.parse import run_parse
 from catcash.db.models import PendingInput, Space, User
 from catcash.i18n import Texts
+from catcash.llm import parser
 from catcash.repositories import pending_inputs
 from catcash.repositories import transactions as transactions_repo
 from catcash.services import context
@@ -42,10 +45,37 @@ async def _ask_amount(
     )
 
 
+async def _parts(
+    session: AsyncSession, deps: Deps, space: Space, text: str, t: Texts
+) -> list[reconcile_service.Part] | None:
+    """Суммы из /balance или ответа на «Сколько денег у вас сейчас?».
+
+    Числа с кодами и знаками валют («60000 + 200$ + 200 EGP») — без модели; слова
+    («200 баксов, 200 египетских фунтов») — моделью, как ответ на этот вопрос.
+    None — суммы не нашлось.
+    """
+    parts = reconcile_service.parse_parts(text)
+    if parts is not None or not text.strip() or len(text) > parser.MAX_TEXT_LENGTH:
+        return parts
+    result = await run_parse(
+        session, deps, space, text, datetime.now(UTC),
+        dialog=(parser.Turn("/balance", t.BALANCE_PROMPT),),
+    )  # fmt: skip
+    if result is None or result[0].kind != "set_balance":
+        return None
+    return [
+        reconcile_service.Part(p.amount, p.currency) for p in result[0].parsed.balance_parts or ()
+    ] or None
+
+
 async def _send_question(
-    message: Message, session: AsyncSession, space: Space, target: Decimal, t: Texts
+    message: Message,
+    session: AsyncSession,
+    space: Space,
+    parts: list[reconcile_service.Part],
+    t: Texts,
 ) -> None:
-    text, markup = await reconcile.question(session, space, target, t)
+    text, markup = await reconcile.question_for_parts(session, space, parts, datetime.now(UTC), t)
     await message.answer(text, reply_markup=markup)
 
 
@@ -56,17 +86,18 @@ async def cmd_balance(
     user: User,
     space: Space | None,
     bot: Bot,
+    deps: Deps,
     t: Texts,
 ) -> None:
     if space is None:
         await message.answer(t.NEED_START)
         return
-    target = reconcile_service.parse_amount(command.args or "")
-    if target is None:
+    parts = await _parts(session, deps, space, command.args or "", t)
+    if parts is None:
         prompt = t.BALANCE_BAD_AMOUNT if command.args else t.BALANCE_PROMPT
         await _ask_amount(bot, session, user, space, message.chat.id, prompt, t)
         return
-    await _send_question(message, session, space, target, t)
+    await _send_question(message, session, space, parts, t)
 
 
 async def on_balance_input(
@@ -76,16 +107,17 @@ async def on_balance_input(
     user: User,
     space: Space | None,
     bot: Bot,
+    deps: Deps,
     t: Texts,
 ) -> None:
     if space is None or pending.space_id != space.id:
         return
-    target = reconcile_service.parse_amount(message.text or "")
-    if target is None:
+    parts = await _parts(session, deps, space, message.text or "", t)
+    if parts is None:
         await _ask_amount(bot, session, user, space, message.chat.id, t.BALANCE_BAD_AMOUNT, t)
         return
     await pending_inputs.remove(session, user.id, message.chat.id)
-    await _send_question(message, session, space, target, t)
+    await _send_question(message, session, space, parts, t)
 
 
 async def on_balance(

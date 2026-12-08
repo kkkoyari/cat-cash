@@ -32,6 +32,18 @@ class Query(BaseModel):
     text: str | None = None  # поиск по note / raw_text
 
 
+class MoneyPart(BaseModel):
+    """Одна из сумм сверки баланса: «60 рублей + 200$ + 200 египетских фунтов»."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    amount: Decimal
+    currency: str | None = None  # ISO 4217; null = базовая валюта
+
+
+MAX_BALANCE_PARTS = 10
+
+
 class ParsedMessage(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -45,6 +57,8 @@ class ParsedMessage(BaseModel):
     # накопления и долги (specs/v2 В5, В6): in — деньги пришли ко мне, out — ушли от меня
     direction: Literal["in", "out"] | None = None
     counterparty: str | None = None  # с кем долг
+    # set_balance: все названные суммы, каждая со своей валютой (карты, наличные, валюты)
+    balance_parts: list[MoneyPart] | None = None
     multiple_records: bool = False
     query: Query | None = None
     clarification: str | None = None
@@ -102,6 +116,20 @@ def response_schema(
         "date": _nullable({"type": "string", "format": "date"}),
         "direction": _nullable({"type": "string", "enum": ["in", "out"]}),
         "counterparty": _nullable({"type": "string"}),
+        "balance_parts": _nullable(
+            {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "amount": {"type": "number"},
+                        "currency": _nullable({"type": "string"}),
+                    },
+                    "required": ["amount", "currency"],
+                },
+                "maxItems": MAX_BALANCE_PARTS,
+            }
+        ),
         "multiple_records": {"type": "boolean"},
         "query": _nullable(query),
         "clarification": _nullable({"type": "string"}),

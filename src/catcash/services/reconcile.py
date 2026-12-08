@@ -43,16 +43,77 @@ def parse_amount(text: str) -> Decimal | None:
     return value if 0 <= value <= MAX_BALANCE else None
 
 
-async def target_in_base(
-    session: AsyncSession, space: Space, amount: Decimal, code: str | None, now: datetime
-) -> Decimal:
-    """Названная сумма в базовой валюте по сегодняшнему курсу."""
-    if not code or code == space.base_currency:
-        return amount
-    conversion = await currency.convert(
-        session, amount, code, space.base_currency, timeutil.local_date(now, space.timezone)
-    )
-    return conversion.base_amount
+# «200$», «$200», «200 USD», «200 egp» — валюта кодом или знаком; слова («баксов») — через LLM
+SYMBOLS = {"$": "USD", "€": "EUR", "₽": "RUB", "£": "GBP", "₾": "GEL", "₸": "KZT", "₴": "UAH",
+           "₺": "TRY", "֏": "AMD"}  # fmt: skip
+_SYMBOL = "[" + "".join(SYMBOLS) + "]"
+PART_RE = re.compile(
+    rf"^\s*(?P<pre>{_SYMBOL})?\s*(?P<num>\d[\d\s\u00a0]*(?:[.,]\d+)?)\s*(?P<k>[кk])?"
+    rf"\s*(?:(?P<post>{_SYMBOL})|(?P<code>[a-z]{{3}}))?\s*$",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class Part:
+    """Одна из сумм, которые человек назвал при сверке; currency None — базовая валюта."""
+
+    amount: Decimal
+    currency: str | None = None
+
+
+def parse_parts(text: str) -> list[Part] | None:
+    """«60000 + 200$ + 200 EGP» из /balance и ответа на «Сколько денег у вас сейчас?».
+
+    None — не разобрать без модели (слова вместо кодов, лишний текст).
+    """
+    chunks = [c for c in re.split(r"\s*\+\s*", (text or "").strip())]
+    if not chunks or any(not c for c in chunks):
+        return None
+    parts: list[Part] = []
+    for chunk in chunks:
+        match = PART_RE.match(chunk)
+        if match is None or (match["pre"] and (match["post"] or match["code"])):
+            return None
+        digits = re.sub(r"[\s\u00a0]", "", match["num"]).replace(",", ".")
+        try:
+            value = Decimal(digits)
+        except InvalidOperation:
+            return None
+        if match["k"]:
+            value *= 1000
+        symbol = match["pre"] or match["post"]
+        code = SYMBOLS[symbol] if symbol else (match["code"] or "").upper() or None
+        parts.append(Part(value.quantize(CENT), code))
+    if sum(p.amount for p in parts) > MAX_BALANCE:
+        return None
+    return parts
+
+
+@dataclass(frozen=True)
+class Converted:
+    part: Part
+    base_amount: Decimal  # в базовой валюте спейса по сегодняшнему курсу
+
+
+async def to_base(
+    session: AsyncSession, space: Space, parts: list[Part], now: datetime
+) -> list[Converted]:
+    """Каждая сумма — в базовой валюте по сегодняшнему курсу.
+
+    currency.UnsupportedCurrencyError — для какой-то валюты нет курса.
+    """
+    today = timeutil.local_date(now, space.timezone)
+    result = []
+    for part in parts:
+        if not part.currency or part.currency == space.base_currency:
+            result.append(Converted(part, part.amount))
+            continue
+        conversion = await currency.convert(
+            session, part.amount, part.currency, space.base_currency, today
+        )
+        result.append(Converted(part, conversion.base_amount))
+    return result
 
 
 @dataclass(frozen=True)
