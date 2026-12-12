@@ -27,6 +27,15 @@ T = TypeVar("T")
 
 MAX_REPAIR_ERRORS = 5
 SUMMARY_EVERY_SECONDS = 600
+# Меньше секунды до конца бюджета — не вызываем: ответа не дождаться, а ложный таймаут
+# засчитался бы звену и открыл его breaker.
+MIN_ATTEMPT_SECONDS = 1.0
+# Запасной путь голосового (specs 4.4): две попытки расшифровки по 5 с и 5 с на разбор текста.
+# Это время закрыто для аудио-звеньев, пока расшифровка доступна.
+TRANSCRIBE_ATTEMPTS = 2
+TRANSCRIBE_TIMEOUT_SECONDS = 5.0
+VOICE_RESERVE_SECONDS = 15.0
+TRANSCRIBE_RETRY_ON = ("timeout", "server_error")
 # Поля, по которым shadow сравнивается с основной моделью (specs 6).
 SHADOW_FIELDS = ("intent", "amount", "currency", "category", "date", "multiple_records")
 TRANSCRIBED_NOTE = (
@@ -79,6 +88,7 @@ class _Call:
     deadline: float
     attempts: int = 0
     repaired: bool = False
+    reserve: float = 0.0  # секунды в конце бюджета, которые текущему этапу тратить нельзя
 
 
 def _validation_errors(exc: Exception) -> list[str]:
@@ -174,7 +184,7 @@ class LLMRouter:
         return self._providers[link.provider].spec.supports_audio
 
     def _remaining(self, call: _Call) -> float:
-        return call.deadline - self._clock()
+        return call.deadline - call.reserve - self._clock()
 
     def _emit(self, call: _Call, tier: Tier, link: Link, attempt: int, outcome: Outcome, **kw):
         event = CallEvent(
@@ -240,9 +250,12 @@ class LLMRouter:
             return await self._chain(call, chain, tier, system, user_text, schema, validate, None)
 
         audio_chain = [link for link in chain if self._supports_audio(link)]
+        if self.transcribe is not None and self._health.available(self.transcribe.key):
+            call.reserve = min(VOICE_RESERVE_SECONDS, self._config.call_budget_seconds / 2)
         response = await self._chain(
             call, audio_chain, tier, system, user_text, schema, validate, audio
         )
+        call.reserve = 0.0
         if response is not None or self.transcribe is None:
             return response
         transcript = await self._transcribe(call, audio)
@@ -264,31 +277,45 @@ class LLMRouter:
         )
 
     async def _transcribe(self, call: _Call, audio: Audio) -> str | None:
+        """До TRANSCRIBE_ATTEMPTS попыток; для breaker'а всё сообщение — один исход (последний)."""
         link = self.transcribe
         assert link is not None
-        key = link.key
-        if not self._health.acquire(key):
+        if self._remaining(call) < MIN_ATTEMPT_SECONDS:
+            return None
+        if not self._health.acquire(link.key):
             self._emit(call, "transcribe", link, 1, "skipped_open")
             return None
         provider: Any = self._providers[link.provider]
-        timeout = max(0.1, min(self._config.timeout_seconds, self._remaining(call)))
-        started = self._clock()
-        try:
-            text = await asyncio.wait_for(
-                provider.transcribe(model=link.model, audio=audio, timeout_s=timeout), timeout
+        attempt = 0
+        while True:
+            attempt += 1
+            timeout = min(
+                self._config.timeout_seconds, TRANSCRIBE_TIMEOUT_SECONDS, self._remaining(call)
             )
-        except (ProviderError, TimeoutError) as exc:
-            outcome: Outcome = exc.outcome if isinstance(exc, ProviderError) else "timeout"
+            started = self._clock()
+            text: str | None = None
+            outcome: Outcome = "ok"
+            code: str | None = None
+            retry_after: float | None = None
+            try:
+                text = await asyncio.wait_for(
+                    provider.transcribe(model=link.model, audio=audio, timeout_s=timeout), timeout
+                )
+            except ProviderError as exc:
+                outcome, code, retry_after = exc.outcome, exc.code, exc.retry_after
+            except TimeoutError:
+                outcome = "timeout"
             latency = int((self._clock() - started) * 1000)
-            retry_after = exc.retry_after if isinstance(exc, ProviderError) else None
-            self._health.record(key, outcome, latency, retry_after)
-            code = exc.code if isinstance(exc, ProviderError) else None
-            self._emit(call, "transcribe", link, 1, outcome, latency_ms=latency, error_code=code)
-            return None
-        latency = int((self._clock() - started) * 1000)
-        self._health.record(key, "ok", latency)
-        self._emit(call, "transcribe", link, 1, "ok", latency_ms=latency)
-        return text
+            self._emit(
+                call, "transcribe", link, attempt, outcome, latency_ms=latency, error_code=code
+            )
+            if (
+                outcome not in TRANSCRIBE_RETRY_ON
+                or attempt >= TRANSCRIBE_ATTEMPTS
+                or self._remaining(call) < MIN_ATTEMPT_SECONDS
+            ):
+                self._health.record(link.key, outcome, latency, retry_after)
+                return text
 
     async def _chain(
         self,
@@ -305,7 +332,10 @@ class LLMRouter:
         pending = list(links)
         current_system = system
         while pending:
-            if call.attempts >= self._config.max_attempts or self._remaining(call) <= 0:
+            if (
+                call.attempts >= self._config.max_attempts
+                or self._remaining(call) < MIN_ATTEMPT_SECONDS
+            ):
                 return None
             link = pending.pop(0)
             key = link.key
@@ -315,7 +345,7 @@ class LLMRouter:
                 continue
             call.attempts += 1
             provider = self._providers[link.provider]
-            timeout = max(0.1, min(self._config.timeout_seconds, self._remaining(call)))
+            timeout = min(self._config.timeout_seconds, self._remaining(call))
             started = self._clock()
             errors: list[str] = []
             retry_after: float | None = None

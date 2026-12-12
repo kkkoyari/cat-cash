@@ -245,6 +245,122 @@ async def test_voice_transcribed_when_gemini_down():
     assert [e.tier for e in sink.events] == ["fast", "transcribe", "fast"]
 
 
+class HangingProvider(FakeProvider):
+    """Каждый вызов висит весь отведённый таймаут; время идёт по инжектируемым часам."""
+
+    def __init__(self, name: str, clock: Clock, audio: bool = False, **script) -> None:
+        super().__init__(name, audio=audio, **script)
+        self.clock = clock
+        self.timeouts: list[float] = []
+        self.transcribe_timeouts: list[float] = []
+
+    async def complete(self, *, model, system, user_text, schema, audio, timeout_s):
+        if model in self.script:
+            return await super().complete(
+                model=model, system=system, user_text=user_text, schema=schema,
+                audio=audio, timeout_s=timeout_s,
+            )  # fmt: skip
+        self.timeouts.append(timeout_s)
+        self.clock.now += timeout_s
+        raise ProviderError("timeout")
+
+    async def transcribe(self, *, model, audio, timeout_s):
+        self.transcribe_timeouts.append(timeout_s)
+        if self.transcripts[0] == "hang":
+            self.transcripts.pop(0)
+            self.clock.now += timeout_s
+            raise ProviderError("timeout")
+        return await super().transcribe(model=model, audio=audio, timeout_s=timeout_s)
+
+
+def make_voice_router(transcripts):
+    """Оба аудио-звена Gemini висят, расшифровка — по сценарию; таймауты и бюджет как на проде."""
+    clock = Clock()
+    gemini = HangingProvider("gemini", clock, audio=True)
+    groq = HangingProvider("groq", clock, llama=[OK])
+    groq.transcripts = list(transcripts)
+    router, sink, _ = make_router(
+        [gemini, groq],
+        clock=clock,
+        fast=parse_chain("gemini:lite,groq:llama,gemini:old"),
+        transcribe=Link("groq", "whisper"),
+        timeout_seconds=15,
+    )
+    return router, sink, clock, gemini, groq
+
+
+async def test_hanging_gemini_leaves_time_for_whisper():
+    """Прод, 2026-12-12: два таймаута Gemini съедали весь бюджет, Whisper получал 0,1 с."""
+    router, sink, clock, gemini, groq = make_voice_router(["такси 1200"])
+    response = await call(router, audio=Audio(b"ogg"))
+    assert response.value.amount == Decimal(1200)
+    assert response.transcript_by == "groq:whisper"
+    assert gemini.timeouts == [15]  # вторая модель Gemini не вызывается: её время — у Whisper
+    assert groq.transcribe_timeouts == [5]
+    assert clock.now == 1015
+    assert outcomes(sink) == [
+        ("fast", "gemini", "lite", "timeout"),
+        ("transcribe", "groq", "whisper", "ok"),
+        ("fast", "groq", "llama", "ok"),
+    ]
+
+
+@pytest.mark.parametrize("first", ["hang", ProviderError("server_error", "503")])
+async def test_whisper_is_retried_once(first):
+    router, sink, *_ = make_voice_router([first, "такси 1200"])
+    response = await call(router, audio=Audio(b"ogg"))
+    assert response.transcript_by == "groq:whisper"
+    assert [e.attempt for e in sink.events if e.tier == "transcribe"] == [1, 2]
+    assert router._health.get("groq:whisper").state == "closed"
+    assert router._health.get("groq:whisper").timeouts == 0
+
+
+@pytest.mark.parametrize("outcome", ["rate_limited", "client_error", "invalid_json"])
+async def test_whisper_is_not_retried_when_useless(outcome):
+    router, _, _, _, groq = make_voice_router([ProviderError(outcome), "такси 1200"])
+    with pytest.raises(LLMError):
+        await call(router, audio=Audio(b"ogg"))
+    assert len(groq.transcribe_timeouts) == 1
+
+
+async def test_dead_whisper_stops_within_budget_and_opens_breaker():
+    router, sink, clock, _, groq = make_voice_router(["hang"] * 10)
+    health = router._health.get("groq:whisper")
+    for message in range(1, 4):
+        started = clock.now
+        with pytest.raises(LLMError):
+            await call(router, audio=Audio(b"ogg"))
+        assert clock.now - started <= 30
+        assert len(groq.transcribe_timeouts) == message * 2  # не больше двух попыток
+    assert health.state == "open"  # три сообщения подряд — пауза, а не бесконечные повторы
+    with pytest.raises(LLMError):
+        await call(router, audio=Audio(b"ogg"))
+    assert len(groq.transcribe_timeouts) == 6
+    assert outcomes(sink)[-1] == ("transcribe", "groq", "whisper", "skipped_open")
+
+
+async def test_gemini_gets_whole_budget_when_whisper_is_off():
+    router, _, _, gemini, _ = make_voice_router([])
+    router._health.record("groq:whisper", "rate_limited", None)
+    with pytest.raises(LLMError):
+        await call(router, audio=Audio(b"ogg"))
+    assert gemini.timeouts == [15, 15]
+
+
+async def test_no_attempt_without_time_left():
+    """Остаток меньше секунды: звено не вызывается и таймаут ему не засчитывается."""
+    clock = Clock()
+    gemini = HangingProvider("gemini", clock)
+    router, _, _ = make_router(
+        [gemini], clock=clock, fast=parse_chain("gemini:a,gemini:b"),
+        timeout_seconds=15, call_budget_seconds=15.5,
+    )  # fmt: skip
+    with pytest.raises(LLMError):
+        await call(router)
+    assert gemini.timeouts == [15]
+    assert router._health.get("gemini:b").timeouts == 0
+
+
 async def test_voice_without_transcriber_fails():
     gemini = FakeProvider("gemini", audio=True, lite=[ProviderError("server_error")])
     groq = FakeProvider("groq", llama=[OK])
