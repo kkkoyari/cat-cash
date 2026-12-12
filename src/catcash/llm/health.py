@@ -55,6 +55,13 @@ class HealthTracker:
     def snapshot(self) -> dict[str, LinkHealth]:
         return dict(self._links)
 
+    def available(self, key: str) -> bool:
+        """Пропустит ли acquire вызов сейчас; состояние не меняет и пробу не занимает."""
+        health = self.get(key)
+        if health.state == "open":
+            return self._clock() >= health.open_until
+        return not health.probing
+
     def acquire(self, key: str) -> bool:
         """Можно ли вызывать звено сейчас; в half_open пропускается ровно один пробный вызов."""
         health = self.get(key)
