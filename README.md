@@ -33,13 +33,11 @@ The bot runs in production, speaks English and Russian, and fits in a 300 MB con
 
 ```mermaid
 flowchart LR
-    U([Text or voice]) --> D{Seen before?}
-    D -- yes --> X([Ignore])
-    D -- no --> R[LLM router]
+    U([Text or voice]) --> R[LLM router]
     R --> V[Schema check<br/>and domain rules]
     V --> S[(PostgreSQL)]
-    S --> C([Card with<br/>Fix and Delete])
-    R -. every model failed .-> P[Retry queue]
+    S --> C([Reply card])
+    R -. all models failed .-> P[Retry queue]
     P -. every 5 minutes .-> R
 ```
 
