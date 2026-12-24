@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Выкатка на прод — только из main и только через Git (CLAUDE.md, Team & Production Rules).
 # Запускается НА СЕРВЕРЕ из папки стека:
-#   ssh root@204.168.240.173 'cd /opt/stacks/catcash && ./scripts/deploy.sh'
+#   ssh <prod-host> 'cd /opt/stacks/catcash && ./scripts/deploy.sh'
 # Шаги: проверка чистого main -> бэкап БД -> git pull --ff-only -> сборка -> тег образа
 # коммитом -> перезапуск (миграции применяются при старте) -> проверка.
 set -euo pipefail
